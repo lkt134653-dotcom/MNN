@@ -1,0 +1,354 @@
+diff --git a/apps/Android/MnnLlmChat/app/build.gradle b/apps/Android/MnnLlmChat/app/build.gradle
+index d6a923a..3ea1e26 100644
+--- a/apps/Android/MnnLlmChat/app/build.gradle
++++ b/apps/Android/MnnLlmChat/app/build.gradle
+@@ -131,6 +131,7 @@ android {
+     productFlavors {
+         standard {
+             dimension "store"
++            applicationIdSuffix ".mod"
+             buildConfigField "boolean", "IS_GOOGLE_PLAY_BUILD", "false"
+         }
+         googleplay {
+diff --git a/apps/Android/MnnLlmChat/app/src/main/AndroidManifest.xml b/apps/Android/MnnLlmChat/app/src/main/AndroidManifest.xml
+index a58352a..16265e5 100644
+--- a/apps/Android/MnnLlmChat/app/src/main/AndroidManifest.xml
++++ b/apps/Android/MnnLlmChat/app/src/main/AndroidManifest.xml
+@@ -5,6 +5,7 @@
+     <uses-permission android:name="android.permission.INTERNET" />
+     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
++    <uses-permission android:name="android.permission.WAKE_LOCK" />
+     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+     <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
+     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+@@ -134,6 +135,7 @@
+             android:name="com.alibaba.mnnllm.api.openai.service.OpenAIService"
+             android:enabled="true"
+             android:exported="true"
++            android:stopWithTask="false"
+             android:foregroundServiceType="dataSync" >
+         </service>
+ 
+diff --git a/apps/Android/MnnLlmChat/app/src/main/java/com/alibaba/mnnllm/api/openai/service/ApiServerConfig.kt b/apps/Android/MnnLlmChat/app/src/main/java/com/alibaba/mnnllm/api/openai/service/ApiServerConfig.kt
+index c6e607e..8f73218 100644
+--- a/apps/Android/MnnLlmChat/app/src/main/java/com/alibaba/mnnllm/api/openai/service/ApiServerConfig.kt
++++ b/apps/Android/MnnLlmChat/app/src/main/java/com/alibaba/mnnllm/api/openai/service/ApiServerConfig.kt
+@@ -18,6 +18,7 @@ object ApiServerConfig {
+     private const val KEY_API_KEY = "api_key"
+     private const val KEY_USE_HTTPS_URL = "use_https_url"
+     private const val KEY_CONFIG_INITIALIZED = "config_initialized"
++    private const val KEY_DEFAULT_MODEL_ID = "default_model_id"
+ 
+     //defaultconfigvalue
+     private const val DEFAULT_PORT = 8080
+@@ -79,6 +80,19 @@ object ApiServerConfig {
+         return getPreferences(context).getBoolean(KEY_USE_HTTPS_URL, DEFAULT_USE_HTTPS_URL)
+     }
+ 
++    /** get the model that the API service should load on start */
++    fun getDefaultModelId(context: Context): String {
++        return getPreferences(context).getString(KEY_DEFAULT_MODEL_ID, "") ?: ""
++    }
++
++    /** save the model that the API service should load on start */
++    fun saveDefaultModelId(context: Context, modelId: String?) {
++        getPreferences(context).edit()
++            .putString(KEY_DEFAULT_MODEL_ID, modelId?.trim().orEmpty())
++            .apply()
++        Timber.Forest.tag(TAG).i("Default model id saved: %s", modelId?.trim().orEmpty())
++    }
++
+     /**
+      * getAPIkey*/
+     fun getApiKey(context: Context): String {
+diff --git a/apps/Android/MnnLlmChat/app/src/main/java/com/alibaba/mnnllm/api/openai/service/ApiServiceCoordinator.kt b/apps/Android/MnnLlmChat/app/src/main/java/com/alibaba/mnnllm/api/openai/service/ApiServiceCoordinator.kt
+index 07e2ff8..f1de2aa 100644
+--- a/apps/Android/MnnLlmChat/app/src/main/java/com/alibaba/mnnllm/api/openai/service/ApiServiceCoordinator.kt
++++ b/apps/Android/MnnLlmChat/app/src/main/java/com/alibaba/mnnllm/api/openai/service/ApiServiceCoordinator.kt
+@@ -133,6 +133,18 @@ class ApiServiceCoordinator(private val context: Context) {
+             return ensureRuntimeSessionForModel(modelId)
+         }
+ 
++        // MOD: no explicit model and no active session -> load the configured default model
++        // so the API service can start without opening a chat window first.
++        val defaultModelId = ApiServerConfig.getDefaultModelId(context)
++        if (!defaultModelId.isNullOrBlank()) {
++            val defaultSession = ensureRuntimeSessionForModel(defaultModelId)
++            if (defaultSession != null) {
++                Timber.Forest.tag(TAG).i("Loaded default model for API start, modelId=%s", defaultModelId)
++                return defaultSession
++            }
++            Timber.Forest.tag(TAG).w("Failed to load default model %s for API start", defaultModelId)
++        }
++
+         return runtime.getActiveSession() ?: chatSessionProvider.getLlmSession()
+     }
+ 
+diff --git a/apps/Android/MnnLlmChat/app/src/main/java/com/alibaba/mnnllm/api/openai/service/OpenAIService.kt b/apps/Android/MnnLlmChat/app/src/main/java/com/alibaba/mnnllm/api/openai/service/OpenAIService.kt
+index 2048ce0..d2611b7 100644
+--- a/apps/Android/MnnLlmChat/app/src/main/java/com/alibaba/mnnllm/api/openai/service/OpenAIService.kt
++++ b/apps/Android/MnnLlmChat/app/src/main/java/com/alibaba/mnnllm/api/openai/service/OpenAIService.kt
+@@ -9,6 +9,7 @@ import android.content.pm.ServiceInfo
+ import android.os.Binder
+ import android.os.Build
+ import android.os.IBinder
++import android.os.PowerManager
+ import androidx.core.content.ContextCompat
+ import com.alibaba.mnnllm.android.chat.ChatActivity
+ import com.alibaba.mnnllm.api.openai.di.ServiceLocator
+@@ -27,6 +28,7 @@ class OpenAIService : Service() {
+     private var currentModelId: String? = null
+     private val serviceScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+     private var startRequestCount: Int = 0
++    private var wakeLock: PowerManager.WakeLock? = null
+ 
+     companion object {
+         private var isServiceRunning = false
+@@ -129,6 +131,8 @@ class OpenAIService : Service() {
+             }
+         }
+ 
++        acquireWakeLock()
++
+         // Run startServer off main thread to avoid ANR: ensureSession (llmSession.load) is heavy
+         val startModelId = if (!requestedModelId.isNullOrBlank()) requestedModelId else currentModelId
+         serviceScope.launch {
+@@ -139,7 +143,9 @@ class OpenAIService : Service() {
+                 Timber.tag(TAG).w("Failed to switch service runtime model, rolled back to previous modelId: $previousModelId")
+             }
+         }
+-        return START_NOT_STICKY
++        // MOD: keep the API service alive as a foreground service instead of letting the
++        // system drop it as soon as the last request finishes.
++        return START_STICKY
+     }
+ 
+     override fun onCreate() {
+@@ -183,6 +189,14 @@ class OpenAIService : Service() {
+             Timber.tag(TAG).e(e, "Failed to cleanup coordinator")
+         }
+         
++        try {
++            wakeLock?.takeIf { it.isHeld }?.release()
++            Timber.tag(TAG).i("API service wake lock released")
++        } catch (e: Exception) {
++            Timber.tag(TAG).e(e, "Failed to release wake lock")
++        }
++        wakeLock = null
++
+         //clearglobalmodelID
+         CurrentModelManager.clearCurrentModelId()
+         ServiceLocator.getLlmRuntimeController().releaseSession()
+@@ -202,6 +216,26 @@ class OpenAIService : Service() {
+             Timber.tag(TAG).i("Service cleanup completed")
+         }
+     }
++    /** MOD: hold a partial wakelock so the CPU keeps serving requests while the phone sleeps */
++    private fun acquireWakeLock() {
++        if (wakeLock?.isHeld == true) {
++            return
++        }
++        try {
++            val powerManager = getSystemService(Context.POWER_SERVICE) as PowerManager
++            wakeLock = powerManager.newWakeLock(
++                PowerManager.PARTIAL_WAKE_LOCK,
++                "MNNChat:ApiServer"
++            ).apply {
++                setReferenceCounted(false)
++                acquire()
++            }
++            Timber.tag(TAG).i("API service wake lock acquired")
++        } catch (e: Exception) {
++            Timber.tag(TAG).e(e, "Failed to acquire wake lock")
++        }
++    }
++
+     fun updateNotification(contentTitle: String, contentText: String) {
+         coordinator.updateNotification(contentTitle, contentText)
+     }
+diff --git a/apps/Android/MnnLlmChat/app/src/main/java/com/alibaba/mnnllm/api/openai/ui/ApiSettingsBottomSheetFragment.kt b/apps/Android/MnnLlmChat/app/src/main/java/com/alibaba/mnnllm/api/openai/ui/ApiSettingsBottomSheetFragment.kt
+index 8759de4..98e9d80 100644
+--- a/apps/Android/MnnLlmChat/app/src/main/java/com/alibaba/mnnllm/api/openai/ui/ApiSettingsBottomSheetFragment.kt
++++ b/apps/Android/MnnLlmChat/app/src/main/java/com/alibaba/mnnllm/api/openai/ui/ApiSettingsBottomSheetFragment.kt
+@@ -39,6 +39,7 @@ class ApiSettingsBottomSheetFragment : BottomSheetDialogFragment() {
+     private var authEnabled: Boolean = false
+     private var apiKey: String = ""
+     private var useHttpsUrl: Boolean = false
++    private var defaultModelId: String = ""
+ 
+     override fun onCreateView(
+         inflater: LayoutInflater, container: ViewGroup?,
+@@ -69,6 +70,7 @@ class ApiSettingsBottomSheetFragment : BottomSheetDialogFragment() {
+         setupNetworkSettings()
+         setupCorsSettings()
+         setupAuthSettings()
++        setupDefaultModelSettings()
+         setupActionButtons()
+     }
+ 
+@@ -83,6 +85,7 @@ class ApiSettingsBottomSheetFragment : BottomSheetDialogFragment() {
+         authEnabled = ApiServerConfig.isAuthEnabled(context)
+         apiKey = ApiServerConfig.getApiKey(context)
+         useHttpsUrl = ApiServerConfig.useHttpsUrl(context)
++        defaultModelId = ApiServerConfig.getDefaultModelId(context)
+ 
+         //Update UI
+         binding.editPort.setText(currentPort.toString())
+@@ -92,6 +95,11 @@ class ApiSettingsBottomSheetFragment : BottomSheetDialogFragment() {
+         binding.switchAuth.isChecked = authEnabled
+         binding.editApiKey.setText(apiKey)
+         binding.switchUseHttpsUrl.isChecked = useHttpsUrl
++        binding.tvDefaultModel.text = if (defaultModelId.isBlank()) {
++            getString(R.string.api_default_model_none)
++        } else {
++            defaultModelId
++        }
+ 
+         updateCorsVisibility()
+         updateAuthVisibility()
+@@ -158,6 +166,60 @@ class ApiSettingsBottomSheetFragment : BottomSheetDialogFragment() {
+         }
+     }
+ 
++    private fun setupDefaultModelSettings() {
++        binding.rowDefaultModel.setOnClickListener {
++            showDefaultModelPicker()
++        }
++    }
++
++    private fun showDefaultModelPicker() {
++        val models = scanDownloadedModelIds(requireContext())
++        if (models.isEmpty()) {
++            Toast.makeText(requireContext(), getString(R.string.api_default_model_empty), Toast.LENGTH_SHORT).show()
++            return
++        }
++        val labels = models.map { if (it == defaultModelId) "✓ $it" else it }
++        androidx.appcompat.app.AlertDialog.Builder(requireContext())
++            .setTitle(R.string.api_default_model)
++            .setItems(labels.toTypedArray()) { _, which ->
++                defaultModelId = models[which]
++                ApiServerConfig.saveDefaultModelId(requireContext(), defaultModelId)
++                binding.tvDefaultModel.text = defaultModelId
++            }
++            .setNegativeButton(android.R.string.cancel, null)
++            .show()
++    }
++
++    /** Listed the same way ModelListManager derives model ids from .mnnmodels */
++    private fun scanDownloadedModelIds(context: Context): List<String> {
++        val root = java.io.File(context.filesDir, ".mnnmodels")
++        val result = mutableListOf<String>()
++        fun walk(dir: java.io.File, prefix: String) {
++            dir.listFiles()?.forEach { file ->
++                val rel = if (prefix.isEmpty()) file.name else "$prefix/${file.name}"
++                when {
++                    file.isDirectory && (file.name == "modelscope" || file.name == "modelers" || file.name == "builtin") -> {
++                        walk(file, rel)
++                    }
++                    (file.isDirectory || java.nio.file.Files.isSymbolicLink(file.toPath())) &&
++                        java.io.File(file, "config.json").exists() -> {
++                        val id = when {
++                            rel.startsWith("modelscope/") -> "ModelScope/MNN/" + rel.removePrefix("modelscope/")
++                            rel.startsWith("modelers/") -> "Modelers/MNN/" + rel.removePrefix("modelers/")
++                            rel.startsWith("builtin/") -> "Builtin/MNN/" + rel.removePrefix("builtin/")
++                            else -> "HuggingFace/taobao-mnn/$rel"
++                        }
++                        result.add(id)
++                    }
++                }
++            }
++        }
++        if (root.exists()) {
++            walk(root, "")
++        }
++        return result.sorted()
++    }
++
+     private fun updateCorsVisibility() {
+         binding.layoutCorsOrigins.visibility = if (corsEnabled) View.VISIBLE else View.GONE
+     }
+diff --git a/apps/Android/MnnLlmChat/app/src/main/res/layout/fragment_api_settings_sheet.xml b/apps/Android/MnnLlmChat/app/src/main/res/layout/fragment_api_settings_sheet.xml
+index 5cb7b10..ddcc629 100644
+--- a/apps/Android/MnnLlmChat/app/src/main/res/layout/fragment_api_settings_sheet.xml
++++ b/apps/Android/MnnLlmChat/app/src/main/res/layout/fragment_api_settings_sheet.xml
+@@ -341,6 +341,43 @@
+                 </LinearLayout>
+             </com.google.android.material.card.MaterialCardView>
+ 
++            <com.google.android.material.card.MaterialCardView
++                style="@style/SettingsSectionGroup"
++                android:layout_width="match_parent"
++                android:layout_height="wrap_content"
++                android:layout_marginStart="8dp"
++                android:layout_marginEnd="8dp"
++                android:layout_marginBottom="16dp"
++                android:visibility="visible">
++
++                <LinearLayout
++                    android:id="@+id/row_default_model"
++                    android:layout_width="match_parent"
++                    android:layout_height="wrap_content"
++                    android:background="?attr/selectableItemBackground"
++                    android:clickable="true"
++                    android:focusable="true"
++                    android:orientation="vertical"
++                    android:padding="16dp">
++
++                    <TextView
++                        android:layout_width="match_parent"
++                        android:layout_height="wrap_content"
++                        android:text="@string/api_default_model"
++                        android:textAppearance="?attr/textAppearanceBodyLarge" />
++
++                    <TextView
++                        android:id="@+id/tv_default_model"
++                        android:layout_width="match_parent"
++                        android:layout_height="wrap_content"
++                        android:layout_marginTop="4dp"
++                        android:text="@string/api_default_model_none"
++                        android:textAppearance="?attr/textAppearanceBodyMedium"
++                        android:textColor="?android:attr/textColorSecondary" />
++
++                </LinearLayout>
++            </com.google.android.material.card.MaterialCardView>
++
+         </LinearLayout>
+ 
+     </androidx.core.widget.NestedScrollView>
+diff --git a/apps/Android/MnnLlmChat/app/src/main/res/values-zh-rCN/strings.xml b/apps/Android/MnnLlmChat/app/src/main/res/values-zh-rCN/strings.xml
+index ad9078e..e8c64ff 100644
+--- a/apps/Android/MnnLlmChat/app/src/main/res/values-zh-rCN/strings.xml
++++ b/apps/Android/MnnLlmChat/app/src/main/res/values-zh-rCN/strings.xml
+@@ -692,4 +692,7 @@
+     <string name="benchmark_energy_whole_device_energy">整机能耗</string>
+     <string name="benchmark_energy_whole_device_power">整机功率</string>
+     <string name="benchmark_energy_detail_input_tokens">配置输入 token</string>
++    <string name="api_default_model">默认模型（API 服务自动加载）</string>
++    <string name="api_default_model_none">未设置（使用当前会话）</string>
++    <string name="api_default_model_empty">未找到已下载的模型，先在聊天页下载一个</string>
+ </resources>
+diff --git a/apps/Android/MnnLlmChat/app/src/main/res/values-zh-rTW/strings.xml b/apps/Android/MnnLlmChat/app/src/main/res/values-zh-rTW/strings.xml
+index c2e7978..4829a1c 100644
+--- a/apps/Android/MnnLlmChat/app/src/main/res/values-zh-rTW/strings.xml
++++ b/apps/Android/MnnLlmChat/app/src/main/res/values-zh-rTW/strings.xml
+@@ -691,4 +691,7 @@
+     <string name="benchmark_energy_whole_device_energy">整機能耗</string>
+     <string name="benchmark_energy_whole_device_power">整機功率</string>
+     <string name="benchmark_energy_detail_input_tokens">設定輸入 token</string>
++    <string name="api_default_model">預設模型（API 服務自動載入）</string>
++    <string name="api_default_model_none">未設定（使用目前工作階段）</string>
++    <string name="api_default_model_empty">找不到已下載的模型，請先在聊天頁下載一個</string>
+ </resources>
+diff --git a/apps/Android/MnnLlmChat/app/src/main/res/values/strings.xml b/apps/Android/MnnLlmChat/app/src/main/res/values/strings.xml
+index 7878cd6..74cfe04 100644
+--- a/apps/Android/MnnLlmChat/app/src/main/res/values/strings.xml
++++ b/apps/Android/MnnLlmChat/app/src/main/res/values/strings.xml
+@@ -705,4 +705,7 @@
+     <string name="benchmark_energy_whole_device_energy">Whole-device energy</string>
+     <string name="benchmark_energy_whole_device_power">Whole-device power</string>
+     <string name="benchmark_energy_detail_input_tokens">Configured input tokens</string>
++    <string name="api_default_model">Default model (auto-loaded by the API service)</string>
++    <string name="api_default_model_none">Not set (use current session)</string>
++    <string name="api_default_model_empty">No downloaded models found. Download one in chat first.</string>
+ </resources>
