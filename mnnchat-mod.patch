@@ -31,6 +31,114 @@ index a58352a..a52e229 100644
              android:foregroundServiceType="dataSync" >
          </service>
  
+diff --git a/apps/Android/MnnLlmChat/app/src/main/java/com/alibaba/mnnllm/android/mainsettings/KeepAliveHelper.kt b/apps/Android/MnnLlmChat/app/src/main/java/com/alibaba/mnnllm/android/mainsettings/KeepAliveHelper.kt
+new file mode 100644
+index 0000000..e628020
+--- /dev/null
++++ b/apps/Android/MnnLlmChat/app/src/main/java/com/alibaba/mnnllm/android/mainsettings/KeepAliveHelper.kt
+@@ -0,0 +1,102 @@
++package com.alibaba.mnnllm.android.mainsettings
++
++import android.annotation.SuppressLint
++import android.content.ComponentName
++import android.content.Context
++import android.content.Intent
++import android.net.Uri
++import android.os.Build
++import android.os.PowerManager
++import android.provider.Settings
++import android.widget.Toast
++
++/**
++ * Jumps to the system pages that decide whether this app may keep the API service alive
++ * in the background. None of these pages are standardised across OEMs, so each helper
++ * tries the known component names first and falls back to the app details page.
++ */
++object KeepAliveHelper {
++
++    fun isIgnoringBatteryOptimizations(context: Context): Boolean {
++        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return true
++        val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
++        return pm.isIgnoringBatteryOptimizations(context.packageName)
++    }
++
++    fun openBatteryOptimization(context: Context) {
++        if (isIgnoringBatteryOptimizations(context)) {
++            Toast.makeText(context, "已允许后台高耗电", Toast.LENGTH_SHORT).show()
++            return
++        }
++        // 1) system dialog that flips the exemption for this package
++        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
++            val request = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
++                data = Uri.parse("package:" + context.packageName)
++                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
++            }
++            if (start(context, request)) return
++        }
++        // 2) generic list of optimized apps
++        if (start(context, Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))) return
++        // 3) OEM battery manager
++        if (startComponents(context, BATTERY_COMPONENTS)) return
++        openAppDetails(context)
++    }
++
++    fun openAutoStart(context: Context) {
++        if (startComponents(context, AUTO_START_COMPONENTS)) return
++        // Nothing matched: leave the user on the app details page, permissions are one tap away.
++        Toast.makeText(context, "未找到自启动页，请在应用信息里手动设置", Toast.LENGTH_LONG).show()
++        openAppDetails(context)
++    }
++
++    fun openAppDetails(context: Context) {
++        val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
++            data = Uri.parse("package:" + context.packageName)
++            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
++        }
++        start(context, intent)
++    }
++
++    @SuppressLint("QueryPermissionsNeeded")
++    private fun start(context: Context, intent: Intent): Boolean {
++        return try {
++            context.startActivity(intent)
++            true
++        } catch (e: Exception) {
++            false
++        }
++    }
++
++    private fun startComponents(context: Context, components: List<ComponentName>): Boolean {
++        for (component in components) {
++            val intent = Intent().apply {
++                this.component = component
++                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
++            }
++            if (context.packageManager.resolveActivity(intent, 0) != null && start(context, intent)) {
++                return true
++            }
++        }
++        return false
++    }
++
++    private val BATTERY_COMPONENTS = listOf(
++        ComponentName("com.oplus.battery", "com.oplus.powermanager.fuelgaue.PowerConsumptionActivity"),
++        ComponentName("com.oplus.battery", "com.oplus.powermanager.ui.fuelgaue.PowerConsumptionActivity"),
++        ComponentName("com.coloros.oppoguardelf", "com.coloros.powermanager.fuelgaue.PowerUsageModelActivity"),
++        ComponentName("com.miui.powerkeeper", "com.miui.powerkeeper.ui.HiddenAppsConfigActivity"),
++    )
++
++    private val AUTO_START_COMPONENTS = listOf(
++        ComponentName("com.coloros.safecenter", "com.coloros.safecenter.startupapp.StartupAppListActivity"),
++        ComponentName("com.coloros.safecenter", "com.coloros.safecenter.permission.startup.StartupAppListActivity"),
++        ComponentName("com.oplus.safecenter", "com.oplus.safecenter.startupapp.StartupAppListActivity"),
++        ComponentName("com.oplus.safecenter", "com.oplus.safecenter.permission.startup.StartupAppListActivity"),
++        ComponentName("com.oppo.safe", "com.oppo.safe.permission.startup.StartupAppListActivity"),
++        ComponentName("com.vivo.permissionmanager", "com.vivo.permissionmanager.activity.BgStartUpManagerActivity"),
++        ComponentName("com.iqoo.secure", "com.iqoo.secure.ui.phoneoptimize.AddWhiteListActivity"),
++        ComponentName("com.miui.securitycenter", "com.miui.permcenter.autostart.AutoStartManagementActivity"),
++        ComponentName("com.huawei.systemmanager", "com.huawei.systemmanager.startupmgr.ui.StartupNormalAppListActivity"),
++    )
++}
 diff --git a/apps/Android/MnnLlmChat/app/src/main/java/com/alibaba/mnnllm/android/mainsettings/MainSettingsFragment.kt b/apps/Android/MnnLlmChat/app/src/main/java/com/alibaba/mnnllm/android/mainsettings/MainSettingsFragment.kt
 index da76afa..5686b85 100644
 --- a/apps/Android/MnnLlmChat/app/src/main/java/com/alibaba/mnnllm/android/mainsettings/MainSettingsFragment.kt
