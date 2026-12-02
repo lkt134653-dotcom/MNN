@@ -170,7 +170,7 @@ index da76afa..5686b85 100644
          sharedPreferences: android.content.SharedPreferences
      ) {
 diff --git a/apps/Android/MnnLlmChat/app/src/main/java/com/alibaba/mnnllm/android/widgets/BottomTabBar.kt b/apps/Android/MnnLlmChat/app/src/main/java/com/alibaba/mnnllm/android/widgets/BottomTabBar.kt
-index 0c4410c..c11fd00 100644
+index 0c4410c..77f4ad6 100644
 --- a/apps/Android/MnnLlmChat/app/src/main/java/com/alibaba/mnnllm/android/widgets/BottomTabBar.kt
 +++ b/apps/Android/MnnLlmChat/app/src/main/java/com/alibaba/mnnllm/android/widgets/BottomTabBar.kt
 @@ -3,16 +3,31 @@
@@ -291,7 +291,7 @@ index 0c4410c..c11fd00 100644
          findView<ImageView>(R.id.icon_local_models)?.isSelected = tabLocalModels.isSelected
          findView<TextView>(R.id.text_local_models)?.isSelected = tabLocalModels.isSelected
          findView<ImageView>(R.id.icon_model_market)?.isSelected = tabModelMarket.isSelected
-@@ -74,5 +128,188 @@ class BottomTabBar @JvmOverloads constructor(
+@@ -74,5 +128,205 @@ class BottomTabBar @JvmOverloads constructor(
          listener?.invoke(tab)
      }
  
@@ -326,15 +326,18 @@ index 0c4410c..c11fd00 100644
 +            }
 +
 +            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-+                val index = nearestTabIndex(ev.x)
-+                val target = tabAt(index)
-+                lensX.target = tabCenterX(tabViews[index])
++                // Only a release that actually lands on a tab may change selection;
++                // taps on the capsule padding just dismiss the lens.
++                val hit = tabIndexAt(ev.x)
++                val snapIndex = if (hit >= 0) hit else nearestTabIndex(ev.x)
++                lensX.target = tabCenterX(tabViews[snapIndex])
 +                lensY.target = height / 2f
 +                lensR.target = dpToPx(lensRadiusDp) * 0.92f
 +                lensAlpha.target = 0f
 +                startLoop()
-+                if (ev.actionMasked == MotionEvent.ACTION_UP && target != getSelectedTab()) {
-+                    select(target)
++                if (ev.actionMasked == MotionEvent.ACTION_UP && hit >= 0) {
++                    val target = tabAt(hit)
++                    if (target != getSelectedTab()) select(target)
 +                }
 +                return true
 +            }
@@ -362,10 +365,24 @@ index 0c4410c..c11fd00 100644
 +        return best
 +    }
 +
-+    private fun tabCenterX(view: View): Float {
-+        val rect = Rect()
++    private fun tabBounds(view: View): Rect {
++        // The rect must start as the child's own bounds, otherwise the offset API
++        // resolves to the child's origin instead of its rectangle.
++        val rect = Rect(0, 0, view.width, view.height)
 +        offsetDescendantRectToMyCoords(view, rect)
-+        return rect.exactCenterX()
++        return rect
++    }
++
++    private fun tabCenterX(view: View): Float = tabBounds(view).exactCenterX()
++
++    private fun tabIndexAt(x: Float): Int {
++        val slop = dpToPx(6f)
++        tabViews.forEachIndexed { i, view ->
++            if (skipTabIndices.contains(i)) return@forEachIndexed
++            val b = tabBounds(view)
++            if (x >= b.left - slop && x <= b.right + slop) return i
++        }
++        return -1
 +    }
 +
 +    // ---- backdrop -----------------------------------------------------------
@@ -482,10 +499,10 @@ index 0c4410c..c11fd00 100644
  }
 diff --git a/apps/Android/MnnLlmChat/app/src/main/java/com/alibaba/mnnllm/android/widgets/LiquidLensRenderer.kt b/apps/Android/MnnLlmChat/app/src/main/java/com/alibaba/mnnllm/android/widgets/LiquidLensRenderer.kt
 new file mode 100644
-index 0000000..69b58e8
+index 0000000..6f03ac4
 --- /dev/null
 +++ b/apps/Android/MnnLlmChat/app/src/main/java/com/alibaba/mnnllm/android/widgets/LiquidLensRenderer.kt
-@@ -0,0 +1,168 @@
+@@ -0,0 +1,179 @@
 +package com.alibaba.mnnllm.android.widgets
 +
 +import android.graphics.Bitmap
@@ -624,6 +641,10 @@ index 0000000..69b58e8
 +                uniform float lensOpacity;
 +                uniform float lensTint;
 +
++                float circleMap(float x) {
++                    return 1.0 - sqrt(max(1.0 - x * x, 0.0));
++                }
++
 +                half4 main(float2 p) {
 +                    float2 d = p - lensCenter;
 +                    float dist = length(d);
@@ -633,19 +654,26 @@ index 0000000..69b58e8
 +                    }
 +                    float t = clamp(dist / r, 0.0, 1.0);
 +                    float2 dir = dist > 0.0001 ? d / dist : float2(0.0, 0.0);
-+                    // Burst parallax: centre barely moves, rim is pushed outward.
-+                    float bulge = 1.0 - t * t;
-+                    float push = (1.0 - bulge) * refraction * r;
-+                    float2 src = lensCenter + d * (1.0 / zoom) - dir * push;
-+                    float2 ca = dir * aberration;
++
++                    // Magnification: content is pulled toward the lens centre.
++                    float2 src = lensCenter + d * (1.0 / zoom);
++
++                    // Edge-only refraction band, ramps up from 45% to the rim.
++                    float band = smoothstep(0.45, 1.0, t);
++                    float push = circleMap(t) * band * refraction * r;
++                    src -= dir * push;
++
++                    // Chromatic dispersion grows toward the rim.
++                    float disp = aberration * t * t;
 +                    half4 col = half4(
-+                        backdrop.eval(src + ca).r,
++                        backdrop.eval(src + dir * disp).r,
 +                        backdrop.eval(src).g,
-+                        backdrop.eval(src - ca).b,
++                        backdrop.eval(src - dir * disp).b,
 +                        1.0);
-+                    float rim = smoothstep(0.80, 1.0, t);
-+                    float spec = smoothstep(0.45, 0.92, t) * (1.0 - smoothstep(0.90, 1.0, t));
-+                    col.rgb += half3(rim * 0.16 + spec * 0.09);
++
++                    float rim = smoothstep(0.78, 1.0, t);
++                    float spec = smoothstep(0.55, 0.94, t) * (1.0 - smoothstep(0.90, 1.0, t));
++                    col.rgb += half3(rim * 0.18 + spec * 0.10);
 +                    col.rgb = mix(col.rgb, half3(1.0), lensTint);
 +                    float a = (1.0 - smoothstep(r - 1.4, r + 0.6, dist)) * lensOpacity;
 +                    return half4(col.rgb, a);
