@@ -169,6 +169,491 @@ index da76afa..5686b85 100644
      private fun setupDownloadProvider(
          sharedPreferences: android.content.SharedPreferences
      ) {
+diff --git a/apps/Android/MnnLlmChat/app/src/main/java/com/alibaba/mnnllm/android/widgets/BottomTabBar.kt b/apps/Android/MnnLlmChat/app/src/main/java/com/alibaba/mnnllm/android/widgets/BottomTabBar.kt
+index 0c4410c..c11fd00 100644
+--- a/apps/Android/MnnLlmChat/app/src/main/java/com/alibaba/mnnllm/android/widgets/BottomTabBar.kt
++++ b/apps/Android/MnnLlmChat/app/src/main/java/com/alibaba/mnnllm/android/widgets/BottomTabBar.kt
+@@ -3,16 +3,31 @@
+ 
+ package com.alibaba.mnnllm.android.widgets
+ 
++import android.app.Activity
+ import android.content.Context
++import android.content.ContextWrapper
++import android.content.res.Configuration
++import android.graphics.Bitmap
++import android.graphics.Canvas
++import android.graphics.Rect
+ import android.util.AttributeSet
+ import android.view.LayoutInflater
++import android.view.MotionEvent
+ import android.view.View
++import android.view.ViewConfiguration
++import android.widget.ImageView
+ import android.widget.LinearLayout
+ import android.widget.TextView
+-import android.widget.ImageView
+ import androidx.annotation.IdRes
+ import com.alibaba.mnnllm.android.R
++import kotlin.math.abs
++import kotlin.math.sqrt
+ 
++/**
++ * Floating capsule tab bar with a liquid-glass lens that follows the finger,
++ * magnifies and refracts the content underneath, then springs onto the nearest
++ * tab. Shader work lives in [LiquidLensRenderer].
++ */
+ class BottomTabBar @JvmOverloads constructor(
+     context: Context,
+     attrs: AttributeSet? = null,
+@@ -25,26 +40,66 @@ class BottomTabBar @JvmOverloads constructor(
+         BENCHMARK(R.id.tab_benchmark)
+     }
+ 
++    // ---- tunables -----------------------------------------------------------
++    /** Lens radius in dp. */
++    var lensRadiusDp = 30f
++    /** Magnification inside the lens. */
++    var lensZoom = 1.38f
++    /** Chromatic fringe strength in dp. */
++    var lensAberrationDp = 1.0f
++    /** Radial refraction strength, 0..1. */
++    var lensRefraction = 0.30f
++    /** Snap/follow spring stiffness. */
++    var springStiffness = 1500f
++    /** Spring damping ratio, <1 overshoots. */
++    var springDampingRatio = 0.60f
++    /** Tab indices the lens must not snap to (e.g. a centre plus button). */
++    var skipTabIndices = IntArray(0)
++
+     private var listener: ((Tab) -> Unit)? = null
+ 
+     private val tabLocalModels: LinearLayout
+     private val tabModelMarket: LinearLayout
+     private val tabBenchmark: LinearLayout
++    private val tabViews: List<View>
++
++    private val renderer = LiquidLensRenderer()
++    private var backdrop: Bitmap? = null
++    private var lensActive = false
++    private var animating = false
++    private var frameStart = 0L
++
++    private val lensX = SpringValue()
++    private val lensY = SpringValue()
++    private val lensR = SpringValue()
++    private val lensAlpha = SpringValue()
++
++    private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
++    private var downX = 0f
++    private var downY = 0f
+ 
+     init {
+         LayoutInflater.from(context)
+             .inflate(R.layout.view_bottom_tab_bar, this, true)
+ 
+-        tabLocalModels      = findViewById(R.id.tab_local_models)
+-        tabModelMarket  = findViewById(R.id.tab_model_market)
++        tabLocalModels = findViewById(R.id.tab_local_models)
++        tabModelMarket = findViewById(R.id.tab_model_market)
+         tabBenchmark = findViewById(R.id.tab_benchmark)
++        tabViews = listOf(tabLocalModels, tabModelMarket, tabBenchmark)
+ 
+-        tabLocalModels.setOnClickListener { select(Tab.LOCAL_MODELS) }
+-        tabModelMarket.setOnClickListener { select(Tab.MODEL_MARKET) }
+-        tabBenchmark.setOnClickListener { select(Tab.BENCHMARK) }
++        applyThemeColors()
++        // Let the lens bleed past the capsule edge.
++        clipToOutline = false
+         select(Tab.LOCAL_MODELS)
+     }
+ 
++    private fun applyThemeColors() {
++        val night = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
++            Configuration.UI_MODE_NIGHT_YES
++        setCardBackgroundColor(if (night) 0xE6161A20.toInt() else 0xE9FFFFFF.toInt())
++        setStrokeColor(if (night) 0x2AFFFFFF.toInt() else 0x24212B3A.toInt())
++    }
++
+     fun setOnTabSelectedListener(block: (Tab) -> Unit) {
+         listener = block
+     }
+@@ -59,11 +114,10 @@ class BottomTabBar @JvmOverloads constructor(
+     }
+ 
+     fun select(tab: Tab) {
+-        tabLocalModels.isSelected     = (tab == Tab.LOCAL_MODELS)
++        tabLocalModels.isSelected = (tab == Tab.LOCAL_MODELS)
+         tabModelMarket.isSelected = (tab == Tab.MODEL_MARKET)
+         tabBenchmark.isSelected = (tab == Tab.BENCHMARK)
+ 
+-        // Find and update icon/text selected states if they exist
+         findView<ImageView>(R.id.icon_local_models)?.isSelected = tabLocalModels.isSelected
+         findView<TextView>(R.id.text_local_models)?.isSelected = tabLocalModels.isSelected
+         findView<ImageView>(R.id.icon_model_market)?.isSelected = tabModelMarket.isSelected
+@@ -74,5 +128,188 @@ class BottomTabBar @JvmOverloads constructor(
+         listener?.invoke(tab)
+     }
+ 
++    // ---- touch --------------------------------------------------------------
++
++    override fun onInterceptTouchEvent(ev: MotionEvent): Boolean = true
++
++    override fun onTouchEvent(ev: MotionEvent): Boolean {
++        if (width == 0 || height == 0) return false
++        when (ev.actionMasked) {
++            MotionEvent.ACTION_DOWN -> {
++                downX = ev.x
++                downY = ev.y
++                captureBackdrop()
++                lensActive = true
++                lensX.snapTo(ev.x)
++                lensY.snapTo(height / 2f)
++                lensR.snapTo(dpToPx(2f))
++                lensAlpha.snapTo(0f)
++                lensR.target = dpToPx(lensRadiusDp)
++                lensAlpha.target = 1f
++                startLoop()
++                return true
++            }
++
++            MotionEvent.ACTION_MOVE -> {
++                lensX.target = ev.x.coerceIn(0f, width.toFloat())
++                lensY.target = (height / 2f + (ev.y - downY) * 0.12f)
++                    .coerceIn(height * 0.22f, height * 0.78f)
++                startLoop()
++                return true
++            }
++
++            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
++                val index = nearestTabIndex(ev.x)
++                val target = tabAt(index)
++                lensX.target = tabCenterX(tabViews[index])
++                lensY.target = height / 2f
++                lensR.target = dpToPx(lensRadiusDp) * 0.92f
++                lensAlpha.target = 0f
++                startLoop()
++                if (ev.actionMasked == MotionEvent.ACTION_UP && target != getSelectedTab()) {
++                    select(target)
++                }
++                return true
++            }
++        }
++        return super.onTouchEvent(ev)
++    }
++
++    private fun tabAt(index: Int): Tab = when (index) {
++        0 -> Tab.LOCAL_MODELS
++        1 -> Tab.MODEL_MARKET
++        else -> Tab.BENCHMARK
++    }
++
++    private fun nearestTabIndex(x: Float): Int {
++        var best = 0
++        var bestDist = Float.MAX_VALUE
++        tabViews.forEachIndexed { i, view ->
++            if (skipTabIndices.contains(i)) return@forEachIndexed
++            val d = abs(tabCenterX(view) - x)
++            if (d < bestDist) {
++                bestDist = d
++                best = i
++            }
++        }
++        return best
++    }
++
++    private fun tabCenterX(view: View): Float {
++        val rect = Rect()
++        offsetDescendantRectToMyCoords(view, rect)
++        return rect.exactCenterX()
++    }
++
++    // ---- backdrop -----------------------------------------------------------
++
++    private fun captureBackdrop() {
++        val decor = findActivity()?.window?.decorView ?: return
++        val w = decor.width
++        val h = decor.height
++        if (w <= 0 || h <= 0) return
++        recycleBackdrop()
++        val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
++        val canvas = Canvas(bitmap)
++        val previous = visibility
++        visibility = View.INVISIBLE
++        try {
++            decor.draw(canvas)
++        } catch (_: Throwable) {
++            // keep whatever was captured; the lens falls back to a plain highlight
++        } finally {
++            visibility = previous
++        }
++        backdrop = bitmap
++    }
++
++    private fun recycleBackdrop() {
++        backdrop?.recycle()
++        backdrop = null
++    }
++
++    private fun findActivity(): Activity? {
++        var ctx: Context? = context
++        while (ctx is ContextWrapper) {
++            if (ctx is Activity) return ctx
++            ctx = ctx.baseContext
++        }
++        return null
++    }
++
++    // ---- spring loop --------------------------------------------------------
++
++    private val ticker = object : Runnable {
++        override fun run() {
++            val now = System.nanoTime()
++            val dt = if (frameStart == 0L) 0.016f else ((now - frameStart) / 1_000_000_000f).coerceIn(0.001f, 0.032f)
++            frameStart = now
++            val moving = lensX.step(dt, springStiffness, springDampingRatio) or
++                lensY.step(dt, springStiffness, springDampingRatio) or
++                lensR.step(dt, springStiffness, springDampingRatio) or
++                lensAlpha.step(dt, springStiffness, springDampingRatio)
++            invalidate()
++            if (moving) {
++                postOnAnimation(this)
++            } else {
++                animating = false
++                frameStart = 0L
++                if (lensAlpha.value <= 0.02f) {
++                    lensActive = false
++                    recycleBackdrop()
++                }
++            }
++        }
++    }
++
++    private fun startLoop() {
++        if (animating) return
++        animating = true
++        frameStart = 0L
++        postOnAnimation(ticker)
++    }
++
++    override fun dispatchDraw(canvas: Canvas) {
++        super.dispatchDraw(canvas)
++        if (!lensActive) return
++        val loc = IntArray(2)
++        getLocationInWindow(loc)
++        renderer.zoom = lensZoom
++        renderer.refraction = lensRefraction
++        renderer.aberrationPx = dpToPx(lensAberrationDp)
++        renderer.draw(
++            canvas,
++            backdrop,
++            lensX.value + loc[0],
++            lensY.value + loc[1],
++            lensR.value,
++            loc[0].toFloat(),
++            loc[1].toFloat(),
++            lensAlpha.value
++        )
++    }
++
++    private fun dpToPx(dp: Float): Float = dp * resources.displayMetrics.density
++
+     private inline fun <reified T : View> findView(@IdRes id: Int): T? = findViewById(id)
++
++    private class SpringValue {
++        var value = 0f
++        var target = 0f
++        var velocity = 0f
++
++        fun snapTo(v: Float) {
++            value = v
++            target = v
++            velocity = 0f
++        }
++
++        fun step(dt: Float, stiffness: Float, dampingRatio: Float): Boolean {
++            val c = 2f * dampingRatio * sqrt(stiffness)
++            val accel = -stiffness * (value - target) - c * velocity
++            velocity += accel * dt
++            value += velocity * dt
++            return abs(value - target) > 0.4f || abs(velocity) > 4f
++        }
++    }
+ }
+diff --git a/apps/Android/MnnLlmChat/app/src/main/java/com/alibaba/mnnllm/android/widgets/LiquidLensRenderer.kt b/apps/Android/MnnLlmChat/app/src/main/java/com/alibaba/mnnllm/android/widgets/LiquidLensRenderer.kt
+new file mode 100644
+index 0000000..69b58e8
+--- /dev/null
++++ b/apps/Android/MnnLlmChat/app/src/main/java/com/alibaba/mnnllm/android/widgets/LiquidLensRenderer.kt
+@@ -0,0 +1,168 @@
++package com.alibaba.mnnllm.android.widgets
++
++import android.graphics.Bitmap
++import android.graphics.BitmapShader
++import android.graphics.Canvas
++import android.graphics.Paint
++import android.graphics.Path
++import android.graphics.Shader
++import android.os.Build
++import androidx.annotation.RequiresApi
++
++/**
++ * Renders the liquid-glass lens: magnified, radially refracted backdrop with
++ * chromatic fringing. Uses an AGSL runtime shader on Android 13+, and a plain
++ * scaled-bitmap approximation below that.
++ */
++class LiquidLensRenderer {
++
++    var zoom = 1.38f
++    var refraction = 0.30f
++    var aberrationPx = 2.6f
++    var tintAlpha = 0.06f
++
++    private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
++    private val fallbackPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
++    private val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
++        style = Paint.Style.STROKE
++        strokeWidth = dp(1.2f)
++        color = 0x59FFFFFF
++    }
++    private val clipPath = Path()
++
++    private val api33: Api33Renderer? =
++        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) Api33Renderer() else null
++
++    private fun dp(v: Float) = v * 3f
++
++    /**
++     * @param canvas   canvas of the host bar, untransformed
++     * @param backdrop full-window screenshot, window coordinates
++     * @param centerX  lens centre in window coordinates
++     * @param centerY  lens centre in window coordinates
++     * @param originX  host view origin in window coordinates
++     */
++    fun draw(
++        canvas: Canvas,
++        backdrop: Bitmap?,
++        centerX: Float,
++        centerY: Float,
++        radius: Float,
++        originX: Float,
++        originY: Float,
++        opacity: Float
++    ) {
++        if (radius < 1f || opacity <= 0.01f) return
++        val r = radius
++        val left = centerX - r - 2f
++        val top = centerY - r - 2f
++        val right = centerX + r + 2f
++        val bottom = centerY + r + 2f
++
++        canvas.save()
++        canvas.translate(originX, originY)
++
++        val renderer = api33
++        if (renderer != null && backdrop != null) {
++            val shader = renderer.shaderFor(backdrop, centerX, centerY, r, zoom, refraction, aberrationPx, opacity, tintAlpha)
++            paint.shader = shader
++            canvas.drawRect(left, top, right, bottom, paint)
++            paint.shader = null
++        } else if (backdrop != null) {
++            clipPath.reset()
++            clipPath.addCircle(centerX, centerY, r, Path.Direction.CW)
++            canvas.save()
++            canvas.clipPath(clipPath)
++            canvas.translate(centerX, centerY)
++            canvas.scale(zoom, zoom)
++            canvas.translate(-centerX, -centerY)
++            fallbackPaint.alpha = (255 * opacity).toInt().coerceIn(0, 255)
++            canvas.drawBitmap(backdrop, 0f, 0f, fallbackPaint)
++            canvas.restore()
++        }
++
++        rimPaint.alpha = (0x60 * opacity).toInt().coerceIn(0, 255)
++        canvas.drawCircle(centerX, centerY, r - 1f, rimPaint)
++        canvas.restore()
++    }
++
++    fun release() {
++        api33?.release()
++    }
++
++    @RequiresApi(Build.VERSION_CODES.TIRAMISU)
++    private class Api33Renderer {
++        private val shader = android.graphics.RuntimeShader(SHADER)
++        private var currentShader: BitmapShader? = null
++
++        fun shaderFor(
++            backdrop: Bitmap,
++            cx: Float,
++            cy: Float,
++            radius: Float,
++            zoom: Float,
++            refraction: Float,
++            aberration: Float,
++            opacity: Float,
++            tintAlpha: Float
++        ): android.graphics.RuntimeShader {
++            val bs = BitmapShader(backdrop, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
++            if (currentShader !== bs) {
++                shader.setInputShader("backdrop", bs)
++                currentShader = bs
++            }
++            shader.setFloatUniform("lensCenter", cx, cy)
++            shader.setFloatUniform("lensRadius", radius)
++            shader.setFloatUniform("zoom", zoom)
++            shader.setFloatUniform("refraction", refraction)
++            shader.setFloatUniform("aberration", aberration)
++            shader.setFloatUniform("lensOpacity", opacity)
++            shader.setFloatUniform("lensTint", tintAlpha)
++            return shader
++        }
++
++        fun release() {
++            currentShader = null
++        }
++
++        companion object {
++            private const val SHADER = """
++                uniform shader backdrop;
++                uniform float2 lensCenter;
++                uniform float lensRadius;
++                uniform float zoom;
++                uniform float refraction;
++                uniform float aberration;
++                uniform float lensOpacity;
++                uniform float lensTint;
++
++                half4 main(float2 p) {
++                    float2 d = p - lensCenter;
++                    float dist = length(d);
++                    float r = max(lensRadius, 1.0);
++                    if (dist > r + 1.5) {
++                        return half4(0.0);
++                    }
++                    float t = clamp(dist / r, 0.0, 1.0);
++                    float2 dir = dist > 0.0001 ? d / dist : float2(0.0, 0.0);
++                    // Burst parallax: centre barely moves, rim is pushed outward.
++                    float bulge = 1.0 - t * t;
++                    float push = (1.0 - bulge) * refraction * r;
++                    float2 src = lensCenter + d * (1.0 / zoom) - dir * push;
++                    float2 ca = dir * aberration;
++                    half4 col = half4(
++                        backdrop.eval(src + ca).r,
++                        backdrop.eval(src).g,
++                        backdrop.eval(src - ca).b,
++                        1.0);
++                    float rim = smoothstep(0.80, 1.0, t);
++                    float spec = smoothstep(0.45, 0.92, t) * (1.0 - smoothstep(0.90, 1.0, t));
++                    col.rgb += half3(rim * 0.16 + spec * 0.09);
++                    col.rgb = mix(col.rgb, half3(1.0), lensTint);
++                    float a = (1.0 - smoothstep(r - 1.4, r + 0.6, dist)) * lensOpacity;
++                    return half4(col.rgb, a);
++                }
++            """
++        }
++    }
++}
 diff --git a/apps/Android/MnnLlmChat/app/src/main/java/com/alibaba/mnnllm/api/openai/service/ApiServerConfig.kt b/apps/Android/MnnLlmChat/app/src/main/java/com/alibaba/mnnllm/api/openai/service/ApiServerConfig.kt
 index c6e607e..8f73218 100644
 --- a/apps/Android/MnnLlmChat/app/src/main/java/com/alibaba/mnnllm/api/openai/service/ApiServerConfig.kt
