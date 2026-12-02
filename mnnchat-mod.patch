@@ -11,18 +11,19 @@ index d6a923a..3ea1e26 100644
          }
          googleplay {
 diff --git a/apps/Android/MnnLlmChat/app/src/main/AndroidManifest.xml b/apps/Android/MnnLlmChat/app/src/main/AndroidManifest.xml
-index a58352a..16265e5 100644
+index a58352a..a52e229 100644
 --- a/apps/Android/MnnLlmChat/app/src/main/AndroidManifest.xml
 +++ b/apps/Android/MnnLlmChat/app/src/main/AndroidManifest.xml
-@@ -5,6 +5,7 @@
+@@ -5,6 +5,8 @@
      <uses-permission android:name="android.permission.INTERNET" />
      <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
      <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
 +    <uses-permission android:name="android.permission.WAKE_LOCK" />
++    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
      <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
      <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
      <uses-permission android:name="android.permission.RECORD_AUDIO" />
-@@ -134,6 +135,7 @@
+@@ -134,6 +136,7 @@
              android:name="com.alibaba.mnnllm.api.openai.service.OpenAIService"
              android:enabled="true"
              android:exported="true"
@@ -30,6 +31,36 @@ index a58352a..16265e5 100644
              android:foregroundServiceType="dataSync" >
          </service>
  
+diff --git a/apps/Android/MnnLlmChat/app/src/main/java/com/alibaba/mnnllm/android/mainsettings/MainSettingsFragment.kt b/apps/Android/MnnLlmChat/app/src/main/java/com/alibaba/mnnllm/android/mainsettings/MainSettingsFragment.kt
+index da76afa..5686b85 100644
+--- a/apps/Android/MnnLlmChat/app/src/main/java/com/alibaba/mnnllm/android/mainsettings/MainSettingsFragment.kt
++++ b/apps/Android/MnnLlmChat/app/src/main/java/com/alibaba/mnnllm/android/mainsettings/MainSettingsFragment.kt
+@@ -90,12 +90,25 @@ class MainSettingsFragment : Fragment() {
+             sharedPreferences.edit().putBoolean("enable_api_service", isChecked).apply()
+         }
+ 
++        setupKeepAlive()
+         setupCrashDiagnostics()
+         setupResetApiConfig()
+         setupUpdateAndVersion()
+         setupDebugMode(sharedPreferences)
+     }
+ 
++    private fun setupKeepAlive() {
++        binding.btnBatteryOptimization.setOnClickListener {
++            KeepAliveHelper.openBatteryOptimization(requireContext())
++        }
++        binding.btnAutoStart.setOnClickListener {
++            KeepAliveHelper.openAutoStart(requireContext())
++        }
++        binding.btnAppDetails.setOnClickListener {
++            KeepAliveHelper.openAppDetails(requireContext())
++        }
++    }
++
+     private fun setupDownloadProvider(
+         sharedPreferences: android.content.SharedPreferences
+     ) {
 diff --git a/apps/Android/MnnLlmChat/app/src/main/java/com/alibaba/mnnllm/api/openai/service/ApiServerConfig.kt b/apps/Android/MnnLlmChat/app/src/main/java/com/alibaba/mnnllm/api/openai/service/ApiServerConfig.kt
 index c6e607e..8f73218 100644
 --- a/apps/Android/MnnLlmChat/app/src/main/java/com/alibaba/mnnllm/api/openai/service/ApiServerConfig.kt
@@ -316,39 +347,101 @@ index 5cb7b10..ddcc629 100644
          </LinearLayout>
  
      </androidx.core.widget.NestedScrollView>
+diff --git a/apps/Android/MnnLlmChat/app/src/main/res/layout/fragment_main_settings.xml b/apps/Android/MnnLlmChat/app/src/main/res/layout/fragment_main_settings.xml
+index be47d9e..a9aa26f 100644
+--- a/apps/Android/MnnLlmChat/app/src/main/res/layout/fragment_main_settings.xml
++++ b/apps/Android/MnnLlmChat/app/src/main/res/layout/fragment_main_settings.xml
+@@ -121,6 +121,42 @@
+         </com.google.android.material.card.MaterialCardView>
+ 
+         <!-- About Section -->
++        <TextView
++            style="@style/SettingsSectionHeader"
++            android:text="@string/keep_alive_section" />
++
++        <com.google.android.material.card.MaterialCardView
++            style="@style/SettingsSectionGroup"
++            android:layout_width="match_parent"
++            android:layout_height="wrap_content"
++            android:layout_marginStart="8dp"
++            android:layout_marginEnd="8dp"
++            android:layout_marginBottom="16dp"
++            android:visibility="visible">
++
++            <LinearLayout
++                android:layout_width="match_parent"
++                android:layout_height="wrap_content"
++                android:orientation="vertical">
++
++                <TextView
++                    android:id="@+id/btn_battery_optimization"
++                    style="@style/SettingsRowClickable"
++                    android:text="@string/keep_alive_battery" />
++
++                <TextView
++                    android:id="@+id/btn_auto_start"
++                    style="@style/SettingsRowClickable"
++                    android:text="@string/keep_alive_auto_start" />
++
++                <TextView
++                    android:id="@+id/btn_app_details"
++                    style="@style/SettingsRowClickable"
++                    android:text="@string/keep_alive_app_details" />
++
++            </LinearLayout>
++        </com.google.android.material.card.MaterialCardView>
++
+         <TextView
+             style="@style/SettingsSectionHeader"
+             android:text="@string/about" />
 diff --git a/apps/Android/MnnLlmChat/app/src/main/res/values-zh-rCN/strings.xml b/apps/Android/MnnLlmChat/app/src/main/res/values-zh-rCN/strings.xml
-index ad9078e..e8c64ff 100644
+index ad9078e..88d8e93 100644
 --- a/apps/Android/MnnLlmChat/app/src/main/res/values-zh-rCN/strings.xml
 +++ b/apps/Android/MnnLlmChat/app/src/main/res/values-zh-rCN/strings.xml
-@@ -692,4 +692,7 @@
+@@ -692,4 +692,12 @@
      <string name="benchmark_energy_whole_device_energy">整机能耗</string>
      <string name="benchmark_energy_whole_device_power">整机功率</string>
      <string name="benchmark_energy_detail_input_tokens">配置输入 token</string>
 +    <string name="api_default_model">默认模型（API 服务自动加载）</string>
 +    <string name="api_default_model_none">未设置（使用当前会话）</string>
 +    <string name="api_default_model_empty">未找到已下载的模型，先在聊天页下载一个</string>
++    <string name="keep_alive_section">后台保活</string>
++    <string name="keep_alive_battery">忽略电池优化</string>
++    <string name="keep_alive_auto_start">自启动 / 后台限制</string>
++    <string name="keep_alive_app_details">应用信息（权限管理）</string>
++    <string name="keep_alive_hint">API 服务需要这些权限才不会被系统清掉</string>
  </resources>
 diff --git a/apps/Android/MnnLlmChat/app/src/main/res/values-zh-rTW/strings.xml b/apps/Android/MnnLlmChat/app/src/main/res/values-zh-rTW/strings.xml
-index c2e7978..4829a1c 100644
+index c2e7978..799fe35 100644
 --- a/apps/Android/MnnLlmChat/app/src/main/res/values-zh-rTW/strings.xml
 +++ b/apps/Android/MnnLlmChat/app/src/main/res/values-zh-rTW/strings.xml
-@@ -691,4 +691,7 @@
+@@ -691,4 +691,12 @@
      <string name="benchmark_energy_whole_device_energy">整機能耗</string>
      <string name="benchmark_energy_whole_device_power">整機功率</string>
      <string name="benchmark_energy_detail_input_tokens">設定輸入 token</string>
 +    <string name="api_default_model">預設模型（API 服務自動載入）</string>
 +    <string name="api_default_model_none">未設定（使用目前工作階段）</string>
 +    <string name="api_default_model_empty">找不到已下載的模型，請先在聊天頁下載一個</string>
++    <string name="keep_alive_section">後台保活</string>
++    <string name="keep_alive_battery">忽略電池最佳化</string>
++    <string name="keep_alive_auto_start">自啟動 / 後台限制</string>
++    <string name="keep_alive_app_details">應用程式資訊（權限管理）</string>
++    <string name="keep_alive_hint">API 服務需要這些權限才不會被系統清掉</string>
  </resources>
 diff --git a/apps/Android/MnnLlmChat/app/src/main/res/values/strings.xml b/apps/Android/MnnLlmChat/app/src/main/res/values/strings.xml
-index 7878cd6..74cfe04 100644
+index 7878cd6..395613e 100644
 --- a/apps/Android/MnnLlmChat/app/src/main/res/values/strings.xml
 +++ b/apps/Android/MnnLlmChat/app/src/main/res/values/strings.xml
-@@ -705,4 +705,7 @@
+@@ -705,4 +705,12 @@
      <string name="benchmark_energy_whole_device_energy">Whole-device energy</string>
      <string name="benchmark_energy_whole_device_power">Whole-device power</string>
      <string name="benchmark_energy_detail_input_tokens">Configured input tokens</string>
 +    <string name="api_default_model">Default model (auto-loaded by the API service)</string>
 +    <string name="api_default_model_none">Not set (use current session)</string>
 +    <string name="api_default_model_empty">No downloaded models found. Download one in chat first.</string>
++    <string name="keep_alive_section">Background survival</string>
++    <string name="keep_alive_battery">Ignore battery optimization</string>
++    <string name="keep_alive_auto_start">Auto-start / background limits</string>
++    <string name="keep_alive_app_details">App info (permissions)</string>
++    <string name="keep_alive_hint">Needed so the API service is not killed in the background</string>
  </resources>
