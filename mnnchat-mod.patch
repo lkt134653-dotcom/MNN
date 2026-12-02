@@ -456,10 +456,10 @@ index 405129b..4ee20c7 100644
 +    <solid android:color="@color/md_theme_surfaceVariant"/>
 +</shape>
 diff --git a/apps/Android/MnnLlmChat/app/src/main/res/layout/activity_main.xml b/apps/Android/MnnLlmChat/app/src/main/res/layout/activity_main.xml
-index 5bbb347..ec8f380 100644
+index 5bbb347..8f8eb5e 100644
 --- a/apps/Android/MnnLlmChat/app/src/main/res/layout/activity_main.xml
 +++ b/apps/Android/MnnLlmChat/app/src/main/res/layout/activity_main.xml
-@@ -41,15 +41,23 @@
+@@ -41,19 +41,27 @@
              android:id="@+id/main_fragment_container"
              android:layout_width="match_parent"
              android:layout_height="match_parent"
@@ -486,6 +486,11 @@ index 5bbb347..ec8f380 100644
  
          <com.nambimobile.widgets.efab.ExpandableFabLayout
              android:id="@+id/expandable_fab_layout"
+-            android:layout_marginBottom="60dp"
++            android:layout_marginBottom="104dp"
+             android:layout_width="match_parent"
+             android:layout_height="match_parent"
+             android:visibility="visible"
 diff --git a/apps/Android/MnnLlmChat/app/src/main/res/layout/fragment_api_settings_sheet.xml b/apps/Android/MnnLlmChat/app/src/main/res/layout/fragment_api_settings_sheet.xml
 index 5cb7b10..ddcc629 100644
 --- a/apps/Android/MnnLlmChat/app/src/main/res/layout/fragment_api_settings_sheet.xml
@@ -535,13 +540,14 @@ index 5cb7b10..ddcc629 100644
  
      </androidx.core.widget.NestedScrollView>
 diff --git a/apps/Android/MnnLlmChat/app/src/main/res/layout/fragment_main_settings.xml b/apps/Android/MnnLlmChat/app/src/main/res/layout/fragment_main_settings.xml
-index be47d9e..a9aa26f 100644
+index be47d9e..6fe46d0 100644
 --- a/apps/Android/MnnLlmChat/app/src/main/res/layout/fragment_main_settings.xml
 +++ b/apps/Android/MnnLlmChat/app/src/main/res/layout/fragment_main_settings.xml
-@@ -121,6 +121,42 @@
+@@ -120,7 +120,58 @@
+             </LinearLayout>
          </com.google.android.material.card.MaterialCardView>
  
-         <!-- About Section -->
+-        <!-- About Section -->
 +        <TextView
 +            style="@style/SettingsSectionHeader"
 +            android:text="@string/keep_alive_section" />
@@ -550,10 +556,8 @@ index be47d9e..a9aa26f 100644
 +            style="@style/SettingsSectionGroup"
 +            android:layout_width="match_parent"
 +            android:layout_height="wrap_content"
-+            android:layout_marginStart="8dp"
-+            android:layout_marginEnd="8dp"
-+            android:layout_marginBottom="16dp"
-+            android:visibility="visible">
++            android:layout_marginStart="16dp"
++            android:layout_marginEnd="16dp">
 +
 +            <LinearLayout
 +                android:layout_width="match_parent"
@@ -563,16 +567,34 @@ index be47d9e..a9aa26f 100644
 +                <TextView
 +                    android:id="@+id/btn_battery_optimization"
 +                    style="@style/SettingsRowClickable"
++                    android:paddingStart="16dp"
++                    android:paddingEnd="16dp"
 +                    android:text="@string/keep_alive_battery" />
++
++                <com.google.android.material.divider.MaterialDivider
++                    android:layout_width="match_parent"
++                    android:layout_height="wrap_content"
++                    android:layout_marginStart="16dp"
++                    android:layout_marginEnd="16dp" />
 +
 +                <TextView
 +                    android:id="@+id/btn_auto_start"
 +                    style="@style/SettingsRowClickable"
++                    android:paddingStart="16dp"
++                    android:paddingEnd="16dp"
 +                    android:text="@string/keep_alive_auto_start" />
++
++                <com.google.android.material.divider.MaterialDivider
++                    android:layout_width="match_parent"
++                    android:layout_height="wrap_content"
++                    android:layout_marginStart="16dp"
++                    android:layout_marginEnd="16dp" />
 +
 +                <TextView
 +                    android:id="@+id/btn_app_details"
 +                    style="@style/SettingsRowClickable"
++                    android:paddingStart="16dp"
++                    android:paddingEnd="16dp"
 +                    android:text="@string/keep_alive_app_details" />
 +
 +            </LinearLayout>
