@@ -31,6 +31,175 @@ index a58352a..a52e229 100644
              android:foregroundServiceType="dataSync" >
          </service>
  
+diff --git a/apps/Android/MnnLlmChat/app/src/main/java/com/alibaba/mnnllm/android/main/MainActivity.kt b/apps/Android/MnnLlmChat/app/src/main/java/com/alibaba/mnnllm/android/main/MainActivity.kt
+index 301684b..32ba895 100644
+--- a/apps/Android/MnnLlmChat/app/src/main/java/com/alibaba/mnnllm/android/main/MainActivity.kt
++++ b/apps/Android/MnnLlmChat/app/src/main/java/com/alibaba/mnnllm/android/main/MainActivity.kt
+@@ -47,6 +47,9 @@ import com.alibaba.mnnllm.android.utils.PreferenceUtils
+ import com.alibaba.mnnllm.android.utils.RouterUtils.startActivity
+ import com.alibaba.mnnllm.android.utils.Searchable
+ import com.alibaba.mnnllm.android.widgets.BottomTabBar
++import com.alibaba.mnnllm.android.widgets.OverflowMenu
++import com.alibaba.mnnllm.android.widgets.attachPressScale
++import com.alibaba.mnnllm.android.widgets.animateEnter
+ import com.alibaba.mnnllm.android.widgets.ModelSwitcherView
+ import com.alibaba.mnnllm.android.mainsettings.MainSettings
+ import com.google.android.material.appbar.AppBarLayout
+@@ -82,6 +85,7 @@ class MainActivity : AppCompatActivity(), MainFragmentManager.FragmentLifecycleL
+     private var currentSearchView: SearchView? = null
+ 
+     private lateinit var bottomNav: BottomTabBar
++    private var overflowMenu: OverflowMenu? = null
+     private lateinit var mainFragmentManager: MainFragmentManager
+ 
+     private val currentFragment: Fragment?
+@@ -105,19 +109,13 @@ class MainActivity : AppCompatActivity(), MainFragmentManager.FragmentLifecycleL
+             Log.d(TAG, "onPrepareMenu")
+             super.onPrepareMenu(menu)
+             val searchItem = menu.findItem(R.id.action_search)
+-            val reportCrashMenu = menu.findItem(R.id.action_report_crash)
+-            reportCrashMenu.isVisible = CrashUtil.hasCrash()
+-            
++
+             // Show/hide search based on current fragment
+             searchItem.isVisible = when (bottomNav.getSelectedTab()) {
+                 BottomTabBar.Tab.LOCAL_MODELS, BottomTabBar.Tab.MODEL_MARKET -> true
+                 else -> false
+             }
+-
+-            // Show "filter downloaded only" only on LOCAL_MODELS tab
+-            val filterDownloadedItem = menu.findItem(R.id.action_filter_downloaded)
+-            filterDownloadedItem.isVisible = bottomNav.getSelectedTab() == BottomTabBar.Tab.LOCAL_MODELS
+-            filterDownloadedItem.isChecked = PreferenceUtils.isFilterDownloaded(this@MainActivity)
++            setupOverflowButton(menu)
+         }
+     }
+ 
+@@ -153,42 +151,58 @@ class MainActivity : AppCompatActivity(), MainFragmentManager.FragmentLifecycleL
+     }
+ 
+     private fun setupOtherMenuItems(menu: Menu) {
+-        val issueMenu = menu.findItem(R.id.action_github_issue)
+-        issueMenu.setOnMenuItemClickListener { 
+-            onReportIssue(null)
+-            true
+-        }
+-        
+-        val settingsMenu = menu.findItem(R.id.action_settings)
+-        settingsMenu.setOnMenuItemClickListener {
+-            startActivity(this@MainActivity, MainSettingsActivity::class.java)
+-            true
+-        }
+-
+         val starGithub = menu.findItem(R.id.action_star_project)
+-        starGithub.setOnMenuItemClickListener { 
++        starGithub.setOnMenuItemClickListener {
+             onStarProject(null)
+             true
+         }
+-        
+-        val reportCrashMenu = menu.findItem(R.id.action_report_crash)
+-        reportCrashMenu.setOnMenuItemClickListener {
+-            if (CrashUtil.hasCrash()) {
+-                CrashUtil.shareLatestCrash(this@MainActivity)
+-            }
+-            true
++
++    }
++
++    /**
++     * The overflow entry hosts a custom popup, so its click is wired on the
++     * action view once the toolbar has actually built it.
++     */
++    private fun setupOverflowButton(menu: Menu) {
++        val overflowView = menu.findItem(R.id.action_overflow)?.actionView ?: return
++        if (overflowView.tag == TAG_OVERFLOW_WIRED) return
++        overflowView.tag = TAG_OVERFLOW_WIRED
++        overflowView.attachPressScale(0.9f)
++        overflowView.setOnClickListener { showOverflowMenu(overflowView) }
++    }
++
++    /** Builds the overflow rows that mirror the old options menu, plus the tab-sensitive ones. */
++    private fun buildOverflowItems(): List<OverflowMenu.Item> {
++        val items = mutableListOf<OverflowMenu.Item>()
++        if (bottomNav.getSelectedTab() == BottomTabBar.Tab.LOCAL_MODELS) {
++            items += OverflowMenu.Item(
++                R.id.action_filter_downloaded,
++                getString(R.string.show_only_downloaded),
++                R.drawable.ic_filter,
++                PreferenceUtils.isFilterDownloaded(this)
++            )
++        }
++        items += OverflowMenu.Item(R.id.action_github_issue, getString(R.string.raise_issue), R.drawable.ic_issue)
++        if (CrashUtil.hasCrash()) {
++            items += OverflowMenu.Item(R.id.action_report_crash, getString(R.string.report_crash), R.drawable.ic_info_circle)
+         }
++        items += OverflowMenu.Item(R.id.action_settings, getString(R.string.settings), R.drawable.ic_settings_24dp)
++        return items
++    }
+ 
+-        val filterDownloadedItem = menu.findItem(R.id.action_filter_downloaded)
+-        filterDownloadedItem.setOnMenuItemClickListener {
+-            val newValue = !PreferenceUtils.isFilterDownloaded(this@MainActivity)
+-            PreferenceUtils.setFilterDownloaded(this@MainActivity, newValue)
+-            val activeModelListFragment = currentFragment
+-            if (activeModelListFragment is ModelListFragment) {
+-                activeModelListFragment.refreshFilterDownloadedState()
++    private fun showOverflowMenu(anchor: View) {
++        val menu = overflowMenu ?: OverflowMenu(this).also { overflowMenu = it }
++        menu.show(anchor, buildOverflowItems()) { item ->
++            when (item.id) {
++                R.id.action_filter_downloaded -> {
++                    val newValue = !PreferenceUtils.isFilterDownloaded(this)
++                    PreferenceUtils.setFilterDownloaded(this, newValue)
++                    (currentFragment as? ModelListFragment)?.refreshFilterDownloadedState()
++                }
++                R.id.action_github_issue -> onReportIssue(null)
++                R.id.action_report_crash -> if (CrashUtil.hasCrash()) CrashUtil.shareLatestCrash(this)
++                R.id.action_settings -> startActivity(this@MainActivity, MainSettingsActivity::class.java)
+             }
+-            invalidateOptionsMenu()
+-            true
+         }
+     }
+ 
+@@ -416,6 +430,7 @@ class MainActivity : AppCompatActivity(), MainFragmentManager.FragmentLifecycleL
+         drawerLayout = findViewById(R.id.drawer_layout)
+         historyDrawerView = findViewById(R.id.nav_view)
+         expandableFabLayout = findViewById(R.id.expandable_fab_layout)
++        expandableFabLayout.post { expandableFabLayout.animateEnter(offsetDp = 16f, durationMs = 320L) }
+         updateChecker = UpdateChecker(this)
+         updateChecker!!.checkForUpdates(this, false)
+         mainFragmentManager = MainFragmentManager(this, R.id.main_fragment_container, bottomNav, this, this)
+@@ -606,6 +621,7 @@ class MainActivity : AppCompatActivity(), MainFragmentManager.FragmentLifecycleL
+         
+         // Control whether to show privacy policy agreement dialog
+         const val ENABLE_PRIVACY_POLICY_CHECK = false
++        private const val TAG_OVERFLOW_WIRED = "overflow_wired"
+     }
+ 
+ }
+diff --git a/apps/Android/MnnLlmChat/app/src/main/java/com/alibaba/mnnllm/android/main/MainFragmentsManager.kt b/apps/Android/MnnLlmChat/app/src/main/java/com/alibaba/mnnllm/android/main/MainFragmentsManager.kt
+index 4bd9fb6..1e08e2b 100644
+--- a/apps/Android/MnnLlmChat/app/src/main/java/com/alibaba/mnnllm/android/main/MainFragmentsManager.kt
++++ b/apps/Android/MnnLlmChat/app/src/main/java/com/alibaba/mnnllm/android/main/MainFragmentsManager.kt
+@@ -9,6 +9,7 @@ import com.alibaba.mnnllm.android.modelist.ModelListFragment
+ import com.alibaba.mnnllm.android.modelmarket.ModelMarketFragment
+ import com.alibaba.mnnllm.android.utils.Searchable
+ import com.alibaba.mnnllm.android.widgets.BottomTabBar
++import com.alibaba.mnnllm.android.widgets.animateEnter
+ 
+ /**
+  * Manages the main fragments in MainActivity, including creation, transactions,
+@@ -117,6 +118,8 @@ class MainFragmentManager(
+             commitNow()
+         }
+         activeFragment = targetFragment
++        // Fade and lift the incoming screen so tab switches feel connected.
++        targetFragment.view?.animateEnter(offsetDp = 10f, durationMs = 240L)
+     }
+ 
+     private fun getTabForFragment(fragment: Fragment?): BottomTabBar.Tab {
 diff --git a/apps/Android/MnnLlmChat/app/src/main/java/com/alibaba/mnnllm/android/mainsettings/KeepAliveHelper.kt b/apps/Android/MnnLlmChat/app/src/main/java/com/alibaba/mnnllm/android/mainsettings/KeepAliveHelper.kt
 new file mode 100644
 index 0000000..e628020
@@ -169,8 +338,28 @@ index da76afa..5686b85 100644
      private fun setupDownloadProvider(
          sharedPreferences: android.content.SharedPreferences
      ) {
+diff --git a/apps/Android/MnnLlmChat/app/src/main/java/com/alibaba/mnnllm/android/modelist/ModelItemHolder.kt b/apps/Android/MnnLlmChat/app/src/main/java/com/alibaba/mnnllm/android/modelist/ModelItemHolder.kt
+index 34e0d3a..b36894d 100644
+--- a/apps/Android/MnnLlmChat/app/src/main/java/com/alibaba/mnnllm/android/modelist/ModelItemHolder.kt
++++ b/apps/Android/MnnLlmChat/app/src/main/java/com/alibaba/mnnllm/android/modelist/ModelItemHolder.kt
+@@ -21,6 +21,7 @@ import com.alibaba.mnnllm.android.modelsettings.SettingsBottomSheetFragment
+ import com.alibaba.mnnllm.android.modelsettings.DiffusionSettingsBottomSheetFragment
+ import com.alibaba.mnnllm.android.utils.DialogUtils
+ import com.alibaba.mnnllm.android.widgets.ModelAvatarView
++import com.alibaba.mnnllm.android.widgets.attachPressScale
+ import com.alibaba.mnnllm.android.widgets.TagsLayout
+ import kotlinx.coroutines.MainScope
+ import kotlinx.coroutines.launch
+@@ -47,6 +48,7 @@ class ModelItemHolder(
+     private val modelDownloadManager = ModelDownloadManager.getInstance(itemView.context)
+ 
+     init {
++        itemView.attachPressScale(0.97f)
+         itemView.setOnClickListener(this)
+         if (enableLongClick) {
+             itemView.setOnLongClickListener(this)
 diff --git a/apps/Android/MnnLlmChat/app/src/main/java/com/alibaba/mnnllm/android/widgets/BottomTabBar.kt b/apps/Android/MnnLlmChat/app/src/main/java/com/alibaba/mnnllm/android/widgets/BottomTabBar.kt
-index 0c4410c..77f4ad6 100644
+index 0c4410c..d41c272 100644
 --- a/apps/Android/MnnLlmChat/app/src/main/java/com/alibaba/mnnllm/android/widgets/BottomTabBar.kt
 +++ b/apps/Android/MnnLlmChat/app/src/main/java/com/alibaba/mnnllm/android/widgets/BottomTabBar.kt
 @@ -3,16 +3,31 @@
@@ -206,7 +395,7 @@ index 0c4410c..77f4ad6 100644
  class BottomTabBar @JvmOverloads constructor(
      context: Context,
      attrs: AttributeSet? = null,
-@@ -25,26 +40,66 @@ class BottomTabBar @JvmOverloads constructor(
+@@ -25,26 +40,67 @@ class BottomTabBar @JvmOverloads constructor(
          BENCHMARK(R.id.tab_benchmark)
      }
  
@@ -258,6 +447,7 @@ index 0c4410c..77f4ad6 100644
 +        tabModelMarket = findViewById(R.id.tab_model_market)
          tabBenchmark = findViewById(R.id.tab_benchmark)
 +        tabViews = listOf(tabLocalModels, tabModelMarket, tabBenchmark)
++        tabViews.forEach { it.attachPressScale(0.92f) }
  
 -        tabLocalModels.setOnClickListener { select(Tab.LOCAL_MODELS) }
 -        tabModelMarket.setOnClickListener { select(Tab.MODEL_MARKET) }
@@ -278,7 +468,7 @@ index 0c4410c..77f4ad6 100644
      fun setOnTabSelectedListener(block: (Tab) -> Unit) {
          listener = block
      }
-@@ -59,11 +114,10 @@ class BottomTabBar @JvmOverloads constructor(
+@@ -59,11 +115,10 @@ class BottomTabBar @JvmOverloads constructor(
      }
  
      fun select(tab: Tab) {
@@ -291,7 +481,14 @@ index 0c4410c..77f4ad6 100644
          findView<ImageView>(R.id.icon_local_models)?.isSelected = tabLocalModels.isSelected
          findView<TextView>(R.id.text_local_models)?.isSelected = tabLocalModels.isSelected
          findView<ImageView>(R.id.icon_model_market)?.isSelected = tabModelMarket.isSelected
-@@ -74,5 +128,205 @@ class BottomTabBar @JvmOverloads constructor(
+@@ -71,8 +126,212 @@ class BottomTabBar @JvmOverloads constructor(
+         findView<ImageView>(R.id.icon_benchmark)?.isSelected = tabBenchmark.isSelected
+         findView<TextView>(R.id.text_benchmark)?.isSelected = tabBenchmark.isSelected
+ 
++        findView<ImageView>(R.id.icon_local_models)?.let { if (tab == Tab.LOCAL_MODELS) it.pop() }
++        findView<ImageView>(R.id.icon_model_market)?.let { if (tab == Tab.MODEL_MARKET) it.pop() }
++        findView<ImageView>(R.id.icon_benchmark)?.let { if (tab == Tab.BENCHMARK) it.pop() }
++
          listener?.invoke(tab)
      }
  
@@ -682,6 +879,228 @@ index 0000000..6f03ac4
 +        }
 +    }
 +}
+diff --git a/apps/Android/MnnLlmChat/app/src/main/java/com/alibaba/mnnllm/android/widgets/Motion.kt b/apps/Android/MnnLlmChat/app/src/main/java/com/alibaba/mnnllm/android/widgets/Motion.kt
+new file mode 100644
+index 0000000..5c3aed7
+--- /dev/null
++++ b/apps/Android/MnnLlmChat/app/src/main/java/com/alibaba/mnnllm/android/widgets/Motion.kt
+@@ -0,0 +1,85 @@
++package com.alibaba.mnnllm.android.widgets
++
++import android.view.MotionEvent
++import android.view.View
++import android.view.ViewGroup
++import android.view.animation.DecelerateInterpolator
++import android.view.animation.OvershootInterpolator
++
++/**
++ * Small, dependency-free motion helpers so every touch in the app answers back:
++ * press compression, staggered entry and spring pops. Touch listeners always
++ * return false so the normal click/ripple path keeps working.
++ */
++fun View.attachPressScale(pressedScale: Float = 0.94f) {
++    setOnTouchListener { view, event ->
++        when (event.actionMasked) {
++            MotionEvent.ACTION_DOWN -> view.animate()
++                .scaleX(pressedScale)
++                .scaleY(pressedScale)
++                .setDuration(90)
++                .setInterpolator(DecelerateInterpolator())
++                .start()
++
++            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> view.animate()
++                .scaleX(1f)
++                .scaleY(1f)
++                .setDuration(220)
++                .setInterpolator(OvershootInterpolator(2.4f))
++                .start()
++        }
++        false
++    }
++}
++
++/** Fades and slides each child in, one after another. */
++fun ViewGroup.animateChildren(staggerMs: Long = 28L, startDelayMs: Long = 50L, offsetDp: Float = 8f) {
++    val offset = offsetDp * resources.displayMetrics.density
++    for (index in 0 until childCount) {
++        val child = getChildAt(index)
++        child.alpha = 0f
++        child.translationY = offset
++        child.animate()
++            .alpha(1f)
++            .translationY(0f)
++            .setStartDelay(startDelayMs + index * staggerMs)
++            .setDuration(220)
++            .setInterpolator(DecelerateInterpolator())
++            .start()
++    }
++}
++
++/** Entry animation for a screen or card that just appeared. */
++fun View.animateEnter(offsetDp: Float = 12f, durationMs: Long = 260L) {
++    val offset = offsetDp * resources.displayMetrics.density
++    alpha = 0f
++    translationY = offset
++    scaleX = 0.985f
++    scaleY = 0.985f
++    animate()
++        .alpha(1f)
++        .translationY(0f)
++        .scaleX(1f)
++        .scaleY(1f)
++        .setDuration(durationMs)
++        .setInterpolator(DecelerateInterpolator())
++        .start()
++}
++
++/** Quick spring pop, used when a tab or control becomes active. */
++fun View.pop(peak: Float = 1.14f) {
++    animate()
++        .scaleX(peak)
++        .scaleY(peak)
++        .setDuration(110)
++        .setInterpolator(DecelerateInterpolator())
++        .withEndAction {
++            animate()
++                .scaleX(1f)
++                .scaleY(1f)
++                .setDuration(200)
++                .setInterpolator(OvershootInterpolator(3f))
++                .start()
++        }
++        .start()
++}
+\ No newline at end of file
+diff --git a/apps/Android/MnnLlmChat/app/src/main/java/com/alibaba/mnnllm/android/widgets/OverflowMenu.kt b/apps/Android/MnnLlmChat/app/src/main/java/com/alibaba/mnnllm/android/widgets/OverflowMenu.kt
+new file mode 100644
+index 0000000..7db98a2
+--- /dev/null
++++ b/apps/Android/MnnLlmChat/app/src/main/java/com/alibaba/mnnllm/android/widgets/OverflowMenu.kt
+@@ -0,0 +1,123 @@
++package com.alibaba.mnnllm.android.widgets
++
++import android.content.Context
++import android.graphics.Color
++import android.graphics.drawable.ColorDrawable
++import android.view.Gravity
++import android.view.LayoutInflater
++import android.view.View
++import android.view.ViewGroup
++import android.view.animation.OvershootInterpolator
++import android.widget.ImageView
++import android.widget.LinearLayout
++import android.widget.PopupWindow
++import android.widget.TextView
++import androidx.annotation.DrawableRes
++import com.alibaba.mnnllm.android.R
++
++/**
++ * Rounded overflow card used by the toolbar menu. Each row fades and slides in
++ * with a small stagger, and rows compress on touch so every tap is acknowledged.
++ */
++class OverflowMenu(private val context: Context) {
++
++    data class Item(
++        val id: Int,
++        val title: String,
++        @DrawableRes val icon: Int = 0,
++        val checked: Boolean = false
++    )
++
++    private var popup: PopupWindow? = null
++
++    fun isShowing(): Boolean = popup?.isShowing == true
++
++    fun dismiss() {
++        val current = popup ?: return
++        popup = null
++        val content = current.contentView
++        content.animate()
++            .alpha(0f)
++            .scaleX(0.94f)
++            .scaleY(0.94f)
++            .translationY(-dp(6f))
++            .setDuration(120)
++            .withEndAction { current.dismiss() }
++            .start()
++    }
++
++    fun show(anchor: View, items: List<Item>, onSelect: (Item) -> Unit) {
++        if (items.isEmpty()) return
++        dismiss()
++
++        val content = LayoutInflater.from(context).inflate(R.layout.view_overflow_menu, null, false)
++        val rows = content.findViewById<LinearLayout>(R.id.menu_rows)
++        items.forEachIndexed { index, item ->
++            rows.addView(buildRow(item, index) { selected ->
++                dismiss()
++                onSelect(selected)
++            })
++        }
++
++        val window = PopupWindow(content, ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, true)
++        window.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
++        window.isOutsideTouchable = true
++        window.elevation = dp(12f)
++        window.setOnDismissListener { popup = null }
++        popup = window
++
++        content.measure(
++            View.MeasureSpec.makeMeasureSpec(dp(260f).toInt(), View.MeasureSpec.AT_MOST),
++            View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
++        )
++        val width = content.measuredWidth
++        val anchorLocation = IntArray(2)
++        anchor.getLocationOnScreen(anchorLocation)
++        val screenWidth = context.resources.displayMetrics.widthPixels
++        val margin = dp(12f).toInt()
++        var x = anchorLocation[0] + anchor.width - width
++        x = x.coerceIn(margin, (screenWidth - width - margin).coerceAtLeast(margin))
++        val y = anchorLocation[1] + anchor.height + dp(4f).toInt()
++
++        content.alpha = 0f
++        content.scaleX = 0.86f
++        content.scaleY = 0.86f
++        content.translationY = -dp(8f)
++        content.pivotX = width.toFloat()
++        content.pivotY = 0f
++
++        window.showAtLocation(anchor, Gravity.NO_GRAVITY, x, y)
++        content.animate()
++            .alpha(1f)
++            .scaleX(1f)
++            .scaleY(1f)
++            .translationY(0f)
++            .setDuration(240)
++            .setInterpolator(OvershootInterpolator(1.2f))
++            .start()
++
++        rows.animateChildren()
++    }
++
++    private fun buildRow(item: Item, index: Int, onPick: (Item) -> Unit): View {
++        val row = LayoutInflater.from(context).inflate(R.layout.item_overflow_menu, null, false)
++        val icon = row.findViewById<ImageView>(R.id.row_icon)
++        val title = row.findViewById<TextView>(R.id.row_title)
++        val check = row.findViewById<ImageView>(R.id.row_check)
++
++        title.text = item.title
++        if (item.icon != 0) {
++            icon.setImageResource(item.icon)
++            icon.visibility = View.VISIBLE
++        } else {
++            icon.visibility = View.GONE
++        }
++        check.visibility = if (item.checked) View.VISIBLE else View.GONE
++
++        row.setOnClickListener { onPick(item) }
++        row.attachPressScale()
++        return row
++    }
++
++    private fun dp(value: Float) = value * context.resources.displayMetrics.density
++}
+\ No newline at end of file
 diff --git a/apps/Android/MnnLlmChat/app/src/main/java/com/alibaba/mnnllm/api/openai/service/ApiServerConfig.kt b/apps/Android/MnnLlmChat/app/src/main/java/com/alibaba/mnnllm/api/openai/service/ApiServerConfig.kt
 index c6e607e..8f73218 100644
 --- a/apps/Android/MnnLlmChat/app/src/main/java/com/alibaba/mnnllm/api/openai/service/ApiServerConfig.kt
@@ -1154,6 +1573,55 @@ index f7e8610..1e91a7c 100644
              android:background="@null"
              android:layout_toEndOf="@id/iv_audio_play_pause"
              android:layout_toStartOf="@id/tv_chat_voice_duration"/>
+diff --git a/apps/Android/MnnLlmChat/app/src/main/res/layout/item_overflow_menu.xml b/apps/Android/MnnLlmChat/app/src/main/res/layout/item_overflow_menu.xml
+new file mode 100644
+index 0000000..f74fa97
+--- /dev/null
++++ b/apps/Android/MnnLlmChat/app/src/main/res/layout/item_overflow_menu.xml
+@@ -0,0 +1,42 @@
++<?xml version="1.0" encoding="utf-8"?>
++<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
++    xmlns:app="http://schemas.android.com/apk/res-auto"
++    android:id="@+id/row_root"
++    android:layout_width="match_parent"
++    android:layout_height="52dp"
++    android:background="?attr/selectableItemBackground"
++    android:clickable="true"
++    android:focusable="true"
++    android:gravity="center_vertical"
++    android:orientation="horizontal"
++    android:paddingStart="18dp"
++    android:paddingEnd="14dp">
++
++    <ImageView
++        android:id="@+id/row_icon"
++        android:layout_width="20dp"
++        android:layout_height="20dp"
++        android:layout_marginEnd="14dp"
++        app:tint="?attr/colorOnSurfaceVariant" />
++
++    <TextView
++        android:id="@+id/row_title"
++        android:layout_width="0dp"
++        android:layout_height="wrap_content"
++        android:layout_weight="1"
++        android:ellipsize="end"
++        android:maxLines="1"
++        android:textAppearance="?attr/textAppearanceBodyLarge"
++        android:textColor="?attr/colorOnSurface"
++        android:textSize="15sp" />
++
++    <ImageView
++        android:id="@+id/row_check"
++        android:layout_width="18dp"
++        android:layout_height="18dp"
++        android:layout_marginStart="8dp"
++        android:src="@drawable/ic_check"
++        android:visibility="gone"
++        app:tint="?attr/colorPrimary" />
++
++</LinearLayout>
+\ No newline at end of file
 diff --git a/apps/Android/MnnLlmChat/app/src/main/res/layout/view_bottom_tab_bar.xml b/apps/Android/MnnLlmChat/app/src/main/res/layout/view_bottom_tab_bar.xml
 index 3479805..4f29b63 100644
 --- a/apps/Android/MnnLlmChat/app/src/main/res/layout/view_bottom_tab_bar.xml
@@ -1199,11 +1667,105 @@ index 3479805..4f29b63 100644
                  android:textColor="@color/tab_text_selector"/>
          </LinearLayout>
      </LinearLayout>
+diff --git a/apps/Android/MnnLlmChat/app/src/main/res/layout/view_overflow_button.xml b/apps/Android/MnnLlmChat/app/src/main/res/layout/view_overflow_button.xml
+new file mode 100644
+index 0000000..84b4160
+--- /dev/null
++++ b/apps/Android/MnnLlmChat/app/src/main/res/layout/view_overflow_button.xml
+@@ -0,0 +1,18 @@
++<?xml version="1.0" encoding="utf-8"?>
++<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
++    xmlns:app="http://schemas.android.com/apk/res-auto"
++    android:layout_width="44dp"
++    android:layout_height="44dp"
++    android:background="?attr/selectableItemBackgroundBorderless"
++    android:clickable="true"
++    android:focusable="true">
++
++    <ImageView
++        android:id="@+id/iv_overflow"
++        android:layout_width="22dp"
++        android:layout_height="22dp"
++        android:layout_gravity="center"
++        android:contentDescription="@string/more_options"
++        android:src="@drawable/ic_more"
++        app:tint="?attr/colorOnSurface" />
++</FrameLayout>
+\ No newline at end of file
+diff --git a/apps/Android/MnnLlmChat/app/src/main/res/layout/view_overflow_menu.xml b/apps/Android/MnnLlmChat/app/src/main/res/layout/view_overflow_menu.xml
+new file mode 100644
+index 0000000..266ae35
+--- /dev/null
++++ b/apps/Android/MnnLlmChat/app/src/main/res/layout/view_overflow_menu.xml
+@@ -0,0 +1,21 @@
++<?xml version="1.0" encoding="utf-8"?>
++<com.google.android.material.card.MaterialCardView xmlns:android="http://schemas.android.com/apk/res/android"
++    xmlns:app="http://schemas.android.com/apk/res-auto"
++    android:id="@+id/menu_card"
++    android:layout_width="240dp"
++    android:layout_height="wrap_content"
++    android:layout_margin="8dp"
++    app:cardBackgroundColor="?attr/colorSurfaceContainer"
++    app:cardCornerRadius="20dp"
++    app:cardElevation="14dp"
++    app:strokeColor="?attr/colorOutlineVariant"
++    app:strokeWidth="1dp">
++
++    <LinearLayout
++        android:id="@+id/menu_rows"
++        android:layout_width="match_parent"
++        android:layout_height="wrap_content"
++        android:orientation="vertical"
++        android:paddingTop="6dp"
++        android:paddingBottom="6dp" />
++</com.google.android.material.card.MaterialCardView>
+\ No newline at end of file
+diff --git a/apps/Android/MnnLlmChat/app/src/main/res/menu/menu_main.xml b/apps/Android/MnnLlmChat/app/src/main/res/menu/menu_main.xml
+index a507828..ee1feea 100644
+--- a/apps/Android/MnnLlmChat/app/src/main/res/menu/menu_main.xml
++++ b/apps/Android/MnnLlmChat/app/src/main/res/menu/menu_main.xml
+@@ -7,17 +7,6 @@
+         android:icon="@drawable/baseline_search_24"
+         app:actionViewClass="androidx.appcompat.widget.SearchView"
+         app:showAsAction="ifRoom|collapseActionView" />
+-    <item
+-        android:id="@+id/action_filter_downloaded"
+-        android:title="@string/show_only_downloaded"
+-        android:checkable="true"
+-        android:checked="false"
+-        app:showAsAction="never" />
+-
+-    <item
+-        android:id="@+id/action_github_issue"
+-        android:title="@string/raise_issue"
+-        app:showAsAction="never" />
+ 
+     <item
+         android:id="@+id/action_star_project"
+@@ -27,13 +16,9 @@
+         app:showAsAction="always" />
+ 
+     <item
+-        android:id="@+id/action_settings"
+-        android:title="@string/settings"
+-        app:showAsAction="never" />
+-
+-    <item
+-        android:id="@+id/action_report_crash"
+-        android:title="@string/report_crash"
+-        app:showAsAction="never" />
++        android:id="@+id/action_overflow"
++        android:title="@string/more_options"
++        app:actionLayout="@layout/view_overflow_button"
++        app:showAsAction="always" />
+ 
+ </menu>
+\ No newline at end of file
 diff --git a/apps/Android/MnnLlmChat/app/src/main/res/values-zh-rCN/strings.xml b/apps/Android/MnnLlmChat/app/src/main/res/values-zh-rCN/strings.xml
-index ad9078e..88d8e93 100644
+index ad9078e..80535d2 100644
 --- a/apps/Android/MnnLlmChat/app/src/main/res/values-zh-rCN/strings.xml
 +++ b/apps/Android/MnnLlmChat/app/src/main/res/values-zh-rCN/strings.xml
-@@ -692,4 +692,12 @@
+@@ -692,4 +692,13 @@
      <string name="benchmark_energy_whole_device_energy">整机能耗</string>
      <string name="benchmark_energy_whole_device_power">整机功率</string>
      <string name="benchmark_energy_detail_input_tokens">配置输入 token</string>
@@ -1215,12 +1777,13 @@ index ad9078e..88d8e93 100644
 +    <string name="keep_alive_auto_start">自启动 / 后台限制</string>
 +    <string name="keep_alive_app_details">应用信息（权限管理）</string>
 +    <string name="keep_alive_hint">API 服务需要这些权限才不会被系统清掉</string>
++    <string name="more_options">更多选项</string>
  </resources>
 diff --git a/apps/Android/MnnLlmChat/app/src/main/res/values-zh-rTW/strings.xml b/apps/Android/MnnLlmChat/app/src/main/res/values-zh-rTW/strings.xml
-index c2e7978..799fe35 100644
+index c2e7978..ccb464f 100644
 --- a/apps/Android/MnnLlmChat/app/src/main/res/values-zh-rTW/strings.xml
 +++ b/apps/Android/MnnLlmChat/app/src/main/res/values-zh-rTW/strings.xml
-@@ -691,4 +691,12 @@
+@@ -691,4 +691,13 @@
      <string name="benchmark_energy_whole_device_energy">整機能耗</string>
      <string name="benchmark_energy_whole_device_power">整機功率</string>
      <string name="benchmark_energy_detail_input_tokens">設定輸入 token</string>
@@ -1232,6 +1795,7 @@ index c2e7978..799fe35 100644
 +    <string name="keep_alive_auto_start">自啟動 / 後台限制</string>
 +    <string name="keep_alive_app_details">應用程式資訊（權限管理）</string>
 +    <string name="keep_alive_hint">API 服務需要這些權限才不會被系統清掉</string>
++    <string name="more_options">更多選項</string>
  </resources>
 diff --git a/apps/Android/MnnLlmChat/app/src/main/res/values/dimens.xml b/apps/Android/MnnLlmChat/app/src/main/res/values/dimens.xml
 index 5b87b5a..a8da537 100644
@@ -1329,10 +1893,10 @@ index 62c66cc..8c82882 100644
      <color name="md_theme_onPrimary_mediumContrast">#FFFFFF</color>
      <color name="md_theme_primaryContainer_mediumContrast">#2D7494</color>
 diff --git a/apps/Android/MnnLlmChat/app/src/main/res/values/strings.xml b/apps/Android/MnnLlmChat/app/src/main/res/values/strings.xml
-index 7878cd6..395613e 100644
+index 7878cd6..41a669b 100644
 --- a/apps/Android/MnnLlmChat/app/src/main/res/values/strings.xml
 +++ b/apps/Android/MnnLlmChat/app/src/main/res/values/strings.xml
-@@ -705,4 +705,12 @@
+@@ -705,4 +705,13 @@
      <string name="benchmark_energy_whole_device_energy">Whole-device energy</string>
      <string name="benchmark_energy_whole_device_power">Whole-device power</string>
      <string name="benchmark_energy_detail_input_tokens">Configured input tokens</string>
@@ -1344,6 +1908,7 @@ index 7878cd6..395613e 100644
 +    <string name="keep_alive_auto_start">Auto-start / background limits</string>
 +    <string name="keep_alive_app_details">App info (permissions)</string>
 +    <string name="keep_alive_hint">Needed so the API service is not killed in the background</string>
++    <string name="more_options">More options</string>
  </resources>
 diff --git a/apps/Android/MnnLlmChat/app/src/main/res/values/styles.xml b/apps/Android/MnnLlmChat/app/src/main/res/values/styles.xml
 index e2775dd..6d294fc 100644
