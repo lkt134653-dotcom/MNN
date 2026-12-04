@@ -382,10 +382,10 @@ index 34e0d3a..b36894d 100644
          if (enableLongClick) {
              itemView.setOnLongClickListener(this)
 diff --git a/apps/Android/MnnLlmChat/app/src/main/java/com/alibaba/mnnllm/android/widgets/BottomTabBar.kt b/apps/Android/MnnLlmChat/app/src/main/java/com/alibaba/mnnllm/android/widgets/BottomTabBar.kt
-index 0c4410c..d41c272 100644
+index 0c4410c..9a94029 100644
 --- a/apps/Android/MnnLlmChat/app/src/main/java/com/alibaba/mnnllm/android/widgets/BottomTabBar.kt
 +++ b/apps/Android/MnnLlmChat/app/src/main/java/com/alibaba/mnnllm/android/widgets/BottomTabBar.kt
-@@ -3,16 +3,31 @@
+@@ -3,16 +3,38 @@
  
  package com.alibaba.mnnllm.android.widgets
  
@@ -395,12 +395,14 @@ index 0c4410c..d41c272 100644
 +import android.content.res.Configuration
 +import android.graphics.Bitmap
 +import android.graphics.Canvas
++import android.graphics.Paint
++import android.graphics.Path
 +import android.graphics.Rect
++import android.graphics.RectF
  import android.util.AttributeSet
  import android.view.LayoutInflater
 +import android.view.MotionEvent
  import android.view.View
-+import android.view.ViewConfiguration
 +import android.widget.ImageView
  import android.widget.LinearLayout
  import android.widget.TextView
@@ -408,35 +410,46 @@ index 0c4410c..d41c272 100644
  import androidx.annotation.IdRes
  import com.alibaba.mnnllm.android.R
 +import kotlin.math.abs
++import kotlin.math.max
++import kotlin.math.min
 +import kotlin.math.sqrt
  
 +/**
-+ * Floating capsule tab bar with a liquid-glass lens that follows the finger,
-+ * magnifies and refracts the content underneath, then springs onto the nearest
-+ * tab. Shader work lives in [LiquidLensRenderer].
++ * Floating capsule tab bar with a liquid-glass selector pill.
++ *
++ * The pill tracks the finger, squashes along the drag direction, switches
++ * selection once it crosses half a tab and springs onto the nearest tab on
++ * release. While pressed it samples the page behind the bar and magnifies that
++ * slice inside itself, which reads as a real glass lens on top of the content.
 + */
  class BottomTabBar @JvmOverloads constructor(
      context: Context,
      attrs: AttributeSet? = null,
-@@ -25,26 +40,67 @@ class BottomTabBar @JvmOverloads constructor(
+@@ -25,26 +47,89 @@ class BottomTabBar @JvmOverloads constructor(
          BENCHMARK(R.id.tab_benchmark)
      }
  
 +    // ---- tunables -----------------------------------------------------------
-+    /** Lens radius in dp. */
-+    var lensRadiusDp = 30f
-+    /** Magnification inside the lens. */
-+    var lensZoom = 1.38f
-+    /** Chromatic fringe strength in dp. */
-+    var lensAberrationDp = 1.0f
-+    /** Radial refraction strength, 0..1. */
-+    var lensRefraction = 0.30f
-+    /** Snap/follow spring stiffness. */
-+    var springStiffness = 1500f
-+    /** Spring damping ratio, <1 overshoots. */
-+    var springDampingRatio = 0.60f
-+    /** Tab indices the lens must not snap to (e.g. a centre plus button). */
++    /** Pill height in dp (bar is 56dp tall). */
++    var pillHeightDp = 44f
++    /** Gap between the pill and the bar edge, in dp. */
++    var pillInsetDp = 4f
++    /** Height/width growth while pressed. */
++    var pressGrowX = 0.05f
++    var pressGrowY = 0.18f
++    /** Magnification of the sampled background inside the pill. */
++    var glassZoom = 1.08f
++    /** Snap/follow spring. */
++    var springStiffness = 1400f
++    var springDampingRatio = 0.62f
++    /** Tab indices the pill must not stop on (e.g. a centre plus button). */
 +    var skipTabIndices = IntArray(0)
++
++    // Kept for call sites written against the previous lens implementation.
++    var lensRadiusDp = 30f
++    var lensZoom = 1.38f
++    var lensAberrationDp = 1.0f
++    var lensRefraction = 0.30f
 +
      private var listener: ((Tab) -> Unit)? = null
  
@@ -445,20 +458,32 @@ index 0c4410c..d41c272 100644
      private val tabBenchmark: LinearLayout
 +    private val tabViews: List<View>
 +
-+    private val renderer = LiquidLensRenderer()
 +    private var backdrop: Bitmap? = null
-+    private var lensActive = false
++    private var tabWidth = 0f
++    private var pillReady = false
++    private var dragging = false
++
++    private val pillX = SpringValue()
++    private val press = SpringValue()
++    private val jellyX = SpringValue()
++    private val jellyY = SpringValue()
++    private val jellyTargets = floatArrayOf(1f, 1f)
++
++    private var lastX = 0f
++    private var lastTime = 0L
++
 +    private var animating = false
 +    private var frameStart = 0L
 +
-+    private val lensX = SpringValue()
-+    private val lensY = SpringValue()
-+    private val lensR = SpringValue()
-+    private val lensAlpha = SpringValue()
++    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
++    private val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG)
++    private val path = Path()
++    private val pillRect = RectF()
++    private val location = IntArray(2)
 +
-+    private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
-+    private var downX = 0f
-+    private var downY = 0f
++    private val isNight: Boolean
++        get() = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
++            Configuration.UI_MODE_NIGHT_YES
  
      init {
          LayoutInflater.from(context)
@@ -470,28 +495,32 @@ index 0c4410c..d41c272 100644
 +        tabModelMarket = findViewById(R.id.tab_model_market)
          tabBenchmark = findViewById(R.id.tab_benchmark)
 +        tabViews = listOf(tabLocalModels, tabModelMarket, tabBenchmark)
-+        tabViews.forEach { it.attachPressScale(0.92f) }
++        tabViews.forEach { it.attachPressScale(0.94f) }
++
++        rimPaint.style = Paint.Style.STROKE
++        rimPaint.strokeWidth = dpToPx(1f)
  
 -        tabLocalModels.setOnClickListener { select(Tab.LOCAL_MODELS) }
 -        tabModelMarket.setOnClickListener { select(Tab.MODEL_MARKET) }
 -        tabBenchmark.setOnClickListener { select(Tab.BENCHMARK) }
++        press.snapTo(0f)
++        jellyX.snapTo(1f)
++        jellyY.snapTo(1f)
++
 +        applyThemeColors()
-+        // Let the lens bleed past the capsule edge.
 +        clipToOutline = false
          select(Tab.LOCAL_MODELS)
      }
  
 +    private fun applyThemeColors() {
-+        val night = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
-+            Configuration.UI_MODE_NIGHT_YES
-+        setCardBackgroundColor(if (night) 0xE6161A20.toInt() else 0xE9FFFFFF.toInt())
-+        setStrokeColor(if (night) 0x2AFFFFFF.toInt() else 0x24212B3A.toInt())
++        setCardBackgroundColor(if (isNight) 0xE6161A20.toInt() else 0xE9FFFFFF.toInt())
++        setStrokeColor(if (isNight) 0x2AFFFFFF.toInt() else 0x24212B3A.toInt())
 +    }
 +
      fun setOnTabSelectedListener(block: (Tab) -> Unit) {
          listener = block
      }
-@@ -59,11 +115,10 @@ class BottomTabBar @JvmOverloads constructor(
+@@ -59,11 +144,10 @@ class BottomTabBar @JvmOverloads constructor(
      }
  
      fun select(tab: Tab) {
@@ -504,7 +533,7 @@ index 0c4410c..d41c272 100644
          findView<ImageView>(R.id.icon_local_models)?.isSelected = tabLocalModels.isSelected
          findView<TextView>(R.id.text_local_models)?.isSelected = tabLocalModels.isSelected
          findView<ImageView>(R.id.icon_model_market)?.isSelected = tabModelMarket.isSelected
-@@ -71,8 +126,212 @@ class BottomTabBar @JvmOverloads constructor(
+@@ -71,8 +155,284 @@ class BottomTabBar @JvmOverloads constructor(
          findView<ImageView>(R.id.icon_benchmark)?.isSelected = tabBenchmark.isSelected
          findView<TextView>(R.id.text_benchmark)?.isSelected = tabBenchmark.isSelected
  
@@ -512,9 +541,24 @@ index 0c4410c..d41c272 100644
 +        findView<ImageView>(R.id.icon_model_market)?.let { if (tab == Tab.MODEL_MARKET) it.pop() }
 +        findView<ImageView>(R.id.icon_benchmark)?.let { if (tab == Tab.BENCHMARK) it.pop() }
 +
++        if (pillReady) {
++            pillX.target = tabCenterX(tabViews[indexOf(tab)])
++            startLoop()
++        }
          listener?.invoke(tab)
      }
  
++    override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
++        super.onLayout(changed, l, t, r, b)
++        if (tabViews[0].width > 0) {
++            tabWidth = tabViews[0].width.toFloat()
++        }
++        if (!pillReady && tabWidth > 0f) {
++            pillX.snapTo(tabCenterX(tabViews[indexOf(getSelectedTab())]))
++            pillReady = true
++        }
++    }
++
 +    // ---- touch --------------------------------------------------------------
 +
 +    override fun onInterceptTouchEvent(ev: MotionEvent): Boolean = true
@@ -523,47 +567,57 @@ index 0c4410c..d41c272 100644
 +        if (width == 0 || height == 0) return false
 +        when (ev.actionMasked) {
 +            MotionEvent.ACTION_DOWN -> {
-+                downX = ev.x
-+                downY = ev.y
 +                captureBackdrop()
-+                lensActive = true
-+                lensX.snapTo(ev.x)
-+                lensY.snapTo(height / 2f)
-+                lensR.snapTo(dpToPx(2f))
-+                lensAlpha.snapTo(0f)
-+                lensR.target = dpToPx(lensRadiusDp)
-+                lensAlpha.target = 1f
++                dragging = true
++                lastX = ev.x
++                lastTime = System.nanoTime()
++                press.target = 1f
++                jellyTargets[0] = 1f
++                jellyTargets[1] = 1f
++                pillX.target = clampX(ev.x)
++                val hit = tabIndexAt(ev.x)
++                if (hit >= 0) {
++                    val target = tabAt(hit)
++                    if (target != getSelectedTab()) select(target)
++                }
 +                startLoop()
 +                return true
 +            }
 +
 +            MotionEvent.ACTION_MOVE -> {
-+                lensX.target = ev.x.coerceIn(0f, width.toFloat())
-+                lensY.target = (height / 2f + (ev.y - downY) * 0.12f)
-+                    .coerceIn(height * 0.22f, height * 0.78f)
++                val now = System.nanoTime()
++                val dtMs = ((now - lastTime) / 1_000_000f).coerceAtLeast(1f)
++                val vx = (ev.x - lastX) / dtMs // px per ms
++                lastX = ev.x
++                lastTime = now
++
++                val n = (vx / 2.2f).coerceIn(-0.22f, 0.22f)
++                jellyTargets[0] = 1f + n
++                jellyTargets[1] = 1f - n * 0.42f
++
++                pillX.target = clampX(ev.x)
++                val nearest = nearestTabIndex(pillX.value)
++                if (nearest >= 0 && tabAt(nearest) != getSelectedTab()) {
++                    select(tabAt(nearest))
++                }
 +                startLoop()
 +                return true
 +            }
 +
 +            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-+                // Only a release that actually lands on a tab may change selection;
-+                // taps on the capsule padding just dismiss the lens.
-+                val hit = tabIndexAt(ev.x)
-+                val snapIndex = if (hit >= 0) hit else nearestTabIndex(ev.x)
-+                lensX.target = tabCenterX(tabViews[snapIndex])
-+                lensY.target = height / 2f
-+                lensR.target = dpToPx(lensRadiusDp) * 0.92f
-+                lensAlpha.target = 0f
++                dragging = false
++                press.target = 0f
++                jellyTargets[0] = 1f
++                jellyTargets[1] = 1f
++                pillX.target = tabCenterX(tabViews[indexOf(getSelectedTab())])
 +                startLoop()
-+                if (ev.actionMasked == MotionEvent.ACTION_UP && hit >= 0) {
-+                    val target = tabAt(hit)
-+                    if (target != getSelectedTab()) select(target)
-+                }
 +                return true
 +            }
 +        }
 +        return super.onTouchEvent(ev)
 +    }
++
++    private fun indexOf(tab: Tab): Int = tabViews.indexOfFirst { it.id == tab.viewId }
 +
 +    private fun tabAt(index: Int): Tab = when (index) {
 +        0 -> Tab.LOCAL_MODELS
@@ -572,7 +626,7 @@ index 0c4410c..d41c272 100644
 +    }
 +
 +    private fun nearestTabIndex(x: Float): Int {
-+        var best = 0
++        var best = -1
 +        var bestDist = Float.MAX_VALUE
 +        tabViews.forEachIndexed { i, view ->
 +            if (skipTabIndices.contains(i)) return@forEachIndexed
@@ -596,13 +650,19 @@ index 0c4410c..d41c272 100644
 +    private fun tabCenterX(view: View): Float = tabBounds(view).exactCenterX()
 +
 +    private fun tabIndexAt(x: Float): Int {
-+        val slop = dpToPx(6f)
++        val slop = dpToPx(4f)
 +        tabViews.forEachIndexed { i, view ->
 +            if (skipTabIndices.contains(i)) return@forEachIndexed
 +            val b = tabBounds(view)
 +            if (x >= b.left - slop && x <= b.right + slop) return i
 +        }
 +        return -1
++    }
++
++    private fun clampX(x: Float): Float {
++        val first = tabBounds(tabViews.first())
++        val last = tabBounds(tabViews.last())
++        return x.coerceIn(first.left + tabWidth * 0.12f, last.right - tabWidth * 0.12f)
 +    }
 +
 +    // ---- backdrop -----------------------------------------------------------
@@ -620,7 +680,7 @@ index 0c4410c..d41c272 100644
 +        try {
 +            decor.draw(canvas)
 +        } catch (_: Throwable) {
-+            // keep whatever was captured; the lens falls back to a plain highlight
++            // keep the flat fallback if the page cannot be captured
 +        } finally {
 +            visibility = previous
 +        }
@@ -641,26 +701,87 @@ index 0c4410c..d41c272 100644
 +        return null
 +    }
 +
++    // ---- drawing ------------------------------------------------------------
++
++    override fun dispatchDraw(canvas: Canvas) {
++        drawPill(canvas)
++        super.dispatchDraw(canvas)
++    }
++
++    private fun drawPill(canvas: Canvas) {
++        val cx = pillX.value
++        if (cx <= 0f) return
++        val cy = height / 2f
++        val baseW = (tabWidth - dpToPx(pillInsetDp) * 2f).coerceAtLeast(dpToPx(24f))
++        val baseH = (dpToPx(pillHeightDp)).coerceAtMost(height - dpToPx(pillInsetDp) * 2f)
++
++        val p = press.value.coerceIn(0f, 1f)
++        val w = baseW * (1f + pressGrowX * p) * jellyX.value
++        val h = baseH * (1f + pressGrowY * p) * jellyY.value
++        val radius = min(dpToPx(22f), min(w, h) / 2f)
++
++        pillRect.set(cx - w / 2f, cy - h / 2f, cx + w / 2f, cy + h / 2f)
++        path.reset()
++        path.addRoundRect(pillRect, radius, radius, Path.Direction.CW)
++
++        val bd = backdrop
++        if (bd != null) {
++            getLocationInWindow(location)
++            canvas.save()
++            canvas.clipPath(path)
++            canvas.save()
++            val zoom = glassZoom + 0.06f * p
++            canvas.translate(cx, cy)
++            canvas.scale(zoom, zoom)
++            canvas.translate(-cx, -cy)
++            canvas.drawBitmap(bd, -location[0].toFloat(), -location[1].toFloat(), null)
++            canvas.restore()
++            canvas.restore()
++        }
++
++        // Tint and rim keep the pill readable on both themes even without a capture.
++        paint.style = Paint.Style.FILL
++        if (isNight) {
++            paint.color = 0x1FFFFFFF
++        } else {
++            paint.color = 0xB3FFFFFF.toInt()
++        }
++        canvas.drawPath(path, paint)
++
++        if (!isNight) {
++            paint.color = 0x142F6FEB
++            canvas.drawPath(path, paint)
++        }
++
++        rimPaint.color = if (isNight) 0x33FFFFFF.toInt() else 0x1F000000
++        canvas.drawPath(path, rimPaint)
++    }
++
 +    // ---- spring loop --------------------------------------------------------
 +
 +    private val ticker = object : Runnable {
 +        override fun run() {
 +            val now = System.nanoTime()
-+            val dt = if (frameStart == 0L) 0.016f else ((now - frameStart) / 1_000_000_000f).coerceIn(0.001f, 0.032f)
++            val dt = if (frameStart == 0L) 0.016f
++            else ((now - frameStart) / 1_000_000_000f).coerceIn(0.001f, 0.032f)
 +            frameStart = now
-+            val moving = lensX.step(dt, springStiffness, springDampingRatio) or
-+                lensY.step(dt, springStiffness, springDampingRatio) or
-+                lensR.step(dt, springStiffness, springDampingRatio) or
-+                lensAlpha.step(dt, springStiffness, springDampingRatio)
++
++            var moving = pillX.step(dt, springStiffness, springDampingRatio)
++            moving = press.step(dt, 900f, 0.75f) or moving
++            jellyX.target = jellyTargets[0]
++            jellyY.target = jellyTargets[1]
++            moving = jellyX.step(dt, 900f, 0.45f) or moving
++            moving = jellyY.step(dt, 900f, 0.45f) or moving
++
 +            invalidate()
 +            if (moving) {
 +                postOnAnimation(this)
 +            } else {
 +                animating = false
 +                frameStart = 0L
-+                if (lensAlpha.value <= 0.02f) {
-+                    lensActive = false
++                if (!dragging && press.value <= 0.02f) {
 +                    recycleBackdrop()
++                    invalidate()
 +                }
 +            }
 +        }
@@ -671,26 +792,6 @@ index 0c4410c..d41c272 100644
 +        animating = true
 +        frameStart = 0L
 +        postOnAnimation(ticker)
-+    }
-+
-+    override fun dispatchDraw(canvas: Canvas) {
-+        super.dispatchDraw(canvas)
-+        if (!lensActive) return
-+        val loc = IntArray(2)
-+        getLocationInWindow(loc)
-+        renderer.zoom = lensZoom
-+        renderer.refraction = lensRefraction
-+        renderer.aberrationPx = dpToPx(lensAberrationDp)
-+        renderer.draw(
-+            canvas,
-+            backdrop,
-+            lensX.value + loc[0],
-+            lensY.value + loc[1],
-+            lensR.value,
-+            loc[0].toFloat(),
-+            loc[1].toFloat(),
-+            lensAlpha.value
-+        )
 +    }
 +
 +    private fun dpToPx(dp: Float): Float = dp * resources.displayMetrics.density
