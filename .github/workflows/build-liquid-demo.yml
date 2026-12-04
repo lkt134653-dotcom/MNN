@@ -15,12 +15,15 @@ jobs:
           distribution: temurin
           java-version: '21'
 
-      - uses: android-actions/setup-android@v3
-
-      - name: Install SDK packages
+      - name: Accept SDK licenses and install packages
         run: |
-          yes | sdkmanager --licenses > /dev/null || true
+          set -x
+          echo "ANDROID_HOME=$ANDROID_HOME"
+          which sdkmanager || true
+          yes | sdkmanager --licenses > /dev/null 2>&1 || true
+          sdkmanager --list_installed 2>/dev/null | head -30 || true
           sdkmanager "platforms;android-37" "build-tools;37.0.0" || true
+          sdkmanager --list_installed 2>/dev/null | head -30 || true
 
       - uses: gradle/actions/setup-gradle@v4
         with:
