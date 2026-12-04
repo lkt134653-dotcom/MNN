@@ -32,7 +32,7 @@ index a58352a..a52e229 100644
          </service>
  
 diff --git a/apps/Android/MnnLlmChat/app/src/main/java/com/alibaba/mnnllm/android/main/MainActivity.kt b/apps/Android/MnnLlmChat/app/src/main/java/com/alibaba/mnnllm/android/main/MainActivity.kt
-index 301684b..32ba895 100644
+index 301684b..6aa0b62 100644
 --- a/apps/Android/MnnLlmChat/app/src/main/java/com/alibaba/mnnllm/android/main/MainActivity.kt
 +++ b/apps/Android/MnnLlmChat/app/src/main/java/com/alibaba/mnnllm/android/main/MainActivity.kt
 @@ -47,6 +47,9 @@ import com.alibaba.mnnllm.android.utils.PreferenceUtils
@@ -124,17 +124,17 @@ index 301684b..32ba895 100644
 +        val items = mutableListOf<OverflowMenu.Item>()
 +        if (bottomNav.getSelectedTab() == BottomTabBar.Tab.LOCAL_MODELS) {
 +            items += OverflowMenu.Item(
-+                R.id.action_filter_downloaded,
++                OverflowMenu.ITEM_FILTER_DOWNLOADED,
 +                getString(R.string.show_only_downloaded),
 +                R.drawable.ic_filter,
 +                PreferenceUtils.isFilterDownloaded(this)
 +            )
 +        }
-+        items += OverflowMenu.Item(R.id.action_github_issue, getString(R.string.raise_issue), R.drawable.ic_issue)
++        items += OverflowMenu.Item(OverflowMenu.ITEM_GITHUB_ISSUE, getString(R.string.raise_issue), R.drawable.ic_issue)
 +        if (CrashUtil.hasCrash()) {
-+            items += OverflowMenu.Item(R.id.action_report_crash, getString(R.string.report_crash), R.drawable.ic_info_circle)
++            items += OverflowMenu.Item(OverflowMenu.ITEM_REPORT_CRASH, getString(R.string.report_crash), R.drawable.ic_info_circle)
          }
-+        items += OverflowMenu.Item(R.id.action_settings, getString(R.string.settings), R.drawable.ic_settings_24dp)
++        items += OverflowMenu.Item(OverflowMenu.ITEM_SETTINGS, getString(R.string.settings), R.drawable.ic_settings_24dp)
 +        return items
 +    }
  
@@ -149,14 +149,14 @@ index 301684b..32ba895 100644
 +        val menu = overflowMenu ?: OverflowMenu(this).also { overflowMenu = it }
 +        menu.show(anchor, buildOverflowItems()) { item ->
 +            when (item.id) {
-+                R.id.action_filter_downloaded -> {
++                OverflowMenu.ITEM_FILTER_DOWNLOADED -> {
 +                    val newValue = !PreferenceUtils.isFilterDownloaded(this)
 +                    PreferenceUtils.setFilterDownloaded(this, newValue)
 +                    (currentFragment as? ModelListFragment)?.refreshFilterDownloadedState()
 +                }
-+                R.id.action_github_issue -> onReportIssue(null)
-+                R.id.action_report_crash -> if (CrashUtil.hasCrash()) CrashUtil.shareLatestCrash(this)
-+                R.id.action_settings -> startActivity(this@MainActivity, MainSettingsActivity::class.java)
++                OverflowMenu.ITEM_GITHUB_ISSUE -> onReportIssue(null)
++                OverflowMenu.ITEM_REPORT_CRASH -> if (CrashUtil.hasCrash()) CrashUtil.shareLatestCrash(this)
++                OverflowMenu.ITEM_SETTINGS -> startActivity(this@MainActivity, MainSettingsActivity::class.java)
              }
 -            invalidateOptionsMenu()
 -            true
@@ -308,6 +308,29 @@ index 0000000..e628020
 +        ComponentName("com.huawei.systemmanager", "com.huawei.systemmanager.startupmgr.ui.StartupNormalAppListActivity"),
 +    )
 +}
+diff --git a/apps/Android/MnnLlmChat/app/src/main/java/com/alibaba/mnnllm/android/mainsettings/MainSettingsActivity.kt b/apps/Android/MnnLlmChat/app/src/main/java/com/alibaba/mnnllm/android/mainsettings/MainSettingsActivity.kt
+index f4415c5..6084099 100644
+--- a/apps/Android/MnnLlmChat/app/src/main/java/com/alibaba/mnnllm/android/mainsettings/MainSettingsActivity.kt
++++ b/apps/Android/MnnLlmChat/app/src/main/java/com/alibaba/mnnllm/android/mainsettings/MainSettingsActivity.kt
+@@ -9,6 +9,7 @@ import android.view.MenuItem
+ import androidx.appcompat.app.AppCompatActivity
+ import androidx.appcompat.widget.Toolbar
+ import com.alibaba.mnnllm.android.R
++import com.alibaba.mnnllm.android.widgets.animateEnter
+ 
+ class MainSettingsActivity : AppCompatActivity() {
+     override fun onCreate(savedInstanceState: Bundle?) {
+@@ -20,6 +21,10 @@ class MainSettingsActivity : AppCompatActivity() {
+             .replace(R.id.settings_container, MainSettingsFragment())
+             .commit()
+         supportActionBar?.setDisplayHomeAsUpEnabled(true)
++        findViewById<android.view.View>(R.id.settings_container)?.animateEnter(offsetDp = 14f, durationMs = 280L)
++        // The settings toolbar rides in slightly behind the content.
++        toolbar.alpha = 0f
++        toolbar.animate().alpha(1f).setDuration(220L).start()
+     }
+ 
+     override fun onOptionsItemSelected(item: MenuItem): Boolean {
 diff --git a/apps/Android/MnnLlmChat/app/src/main/java/com/alibaba/mnnllm/android/mainsettings/MainSettingsFragment.kt b/apps/Android/MnnLlmChat/app/src/main/java/com/alibaba/mnnllm/android/mainsettings/MainSettingsFragment.kt
 index da76afa..5686b85 100644
 --- a/apps/Android/MnnLlmChat/app/src/main/java/com/alibaba/mnnllm/android/mainsettings/MainSettingsFragment.kt
@@ -973,10 +996,10 @@ index 0000000..5c3aed7
 \ No newline at end of file
 diff --git a/apps/Android/MnnLlmChat/app/src/main/java/com/alibaba/mnnllm/android/widgets/OverflowMenu.kt b/apps/Android/MnnLlmChat/app/src/main/java/com/alibaba/mnnllm/android/widgets/OverflowMenu.kt
 new file mode 100644
-index 0000000..7db98a2
+index 0000000..e99b378
 --- /dev/null
 +++ b/apps/Android/MnnLlmChat/app/src/main/java/com/alibaba/mnnllm/android/widgets/OverflowMenu.kt
-@@ -0,0 +1,123 @@
+@@ -0,0 +1,130 @@
 +package com.alibaba.mnnllm.android.widgets
 +
 +import android.content.Context
@@ -999,6 +1022,13 @@ index 0000000..7db98a2
 + * with a small stagger, and rows compress on touch so every tap is acknowledged.
 + */
 +class OverflowMenu(private val context: Context) {
++
++    companion object {
++        const val ITEM_FILTER_DOWNLOADED = 0x7f0a1001
++        const val ITEM_GITHUB_ISSUE = 0x7f0a1002
++        const val ITEM_REPORT_CRASH = 0x7f0a1003
++        const val ITEM_SETTINGS = 0x7f0a1004
++    }
 +
 +    data class Item(
 +        val id: Int,
