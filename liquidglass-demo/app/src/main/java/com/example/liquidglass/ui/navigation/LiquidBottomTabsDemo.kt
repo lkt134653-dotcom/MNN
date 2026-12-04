@@ -136,9 +136,10 @@ private object DemoIcons {
             viewportWidth = 24f,
             viewportHeight = 24f
         ).apply {
-            path(fill = SolidColor(Color.Black)) {
-                addPathNodes(pathData)
-            }
+            addPath(
+                pathData = addPathNodes(pathData),
+                fill = SolidColor(Color.Black)
+            )
         }.build()
 
     val Home: ImageVector = vector("M3,10 L12,3 L21,10 L21,20 L14,20 L14,14 L10,14 L10,20 L3,20 Z")
