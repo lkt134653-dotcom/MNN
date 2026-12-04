@@ -382,23 +382,21 @@ index 34e0d3a..b36894d 100644
          if (enableLongClick) {
              itemView.setOnLongClickListener(this)
 diff --git a/apps/Android/MnnLlmChat/app/src/main/java/com/alibaba/mnnllm/android/widgets/BottomTabBar.kt b/apps/Android/MnnLlmChat/app/src/main/java/com/alibaba/mnnllm/android/widgets/BottomTabBar.kt
-index 0c4410c..9a94029 100644
+index 0c4410c..f7369b5 100644
 --- a/apps/Android/MnnLlmChat/app/src/main/java/com/alibaba/mnnllm/android/widgets/BottomTabBar.kt
 +++ b/apps/Android/MnnLlmChat/app/src/main/java/com/alibaba/mnnllm/android/widgets/BottomTabBar.kt
-@@ -3,16 +3,38 @@
- 
+@@ -4,15 +4,36 @@
  package com.alibaba.mnnllm.android.widgets
  
-+import android.app.Activity
  import android.content.Context
-+import android.content.ContextWrapper
 +import android.content.res.Configuration
-+import android.graphics.Bitmap
 +import android.graphics.Canvas
++import android.graphics.LinearGradient
 +import android.graphics.Paint
 +import android.graphics.Path
 +import android.graphics.Rect
 +import android.graphics.RectF
++import android.graphics.Shader
  import android.util.AttributeSet
  import android.view.LayoutInflater
 +import android.view.MotionEvent
@@ -425,7 +423,7 @@ index 0c4410c..9a94029 100644
  class BottomTabBar @JvmOverloads constructor(
      context: Context,
      attrs: AttributeSet? = null,
-@@ -25,26 +47,89 @@ class BottomTabBar @JvmOverloads constructor(
+@@ -25,26 +46,87 @@ class BottomTabBar @JvmOverloads constructor(
          BENCHMARK(R.id.tab_benchmark)
      }
  
@@ -458,7 +456,6 @@ index 0c4410c..9a94029 100644
      private val tabBenchmark: LinearLayout
 +    private val tabViews: List<View>
 +
-+    private var backdrop: Bitmap? = null
 +    private var tabWidth = 0f
 +    private var pillReady = false
 +    private var dragging = false
@@ -479,7 +476,6 @@ index 0c4410c..9a94029 100644
 +    private val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG)
 +    private val path = Path()
 +    private val pillRect = RectF()
-+    private val location = IntArray(2)
 +
 +    private val isNight: Boolean
 +        get() = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
@@ -499,14 +495,14 @@ index 0c4410c..9a94029 100644
 +
 +        rimPaint.style = Paint.Style.STROKE
 +        rimPaint.strokeWidth = dpToPx(1f)
++
++        press.snapTo(0f)
++        jellyX.snapTo(1f)
++        jellyY.snapTo(1f)
  
 -        tabLocalModels.setOnClickListener { select(Tab.LOCAL_MODELS) }
 -        tabModelMarket.setOnClickListener { select(Tab.MODEL_MARKET) }
 -        tabBenchmark.setOnClickListener { select(Tab.BENCHMARK) }
-+        press.snapTo(0f)
-+        jellyX.snapTo(1f)
-+        jellyY.snapTo(1f)
-+
 +        applyThemeColors()
 +        clipToOutline = false
          select(Tab.LOCAL_MODELS)
@@ -520,7 +516,7 @@ index 0c4410c..9a94029 100644
      fun setOnTabSelectedListener(block: (Tab) -> Unit) {
          listener = block
      }
-@@ -59,11 +144,10 @@ class BottomTabBar @JvmOverloads constructor(
+@@ -59,11 +141,10 @@ class BottomTabBar @JvmOverloads constructor(
      }
  
      fun select(tab: Tab) {
@@ -533,7 +529,7 @@ index 0c4410c..9a94029 100644
          findView<ImageView>(R.id.icon_local_models)?.isSelected = tabLocalModels.isSelected
          findView<TextView>(R.id.text_local_models)?.isSelected = tabLocalModels.isSelected
          findView<ImageView>(R.id.icon_model_market)?.isSelected = tabModelMarket.isSelected
-@@ -71,8 +155,284 @@ class BottomTabBar @JvmOverloads constructor(
+@@ -71,8 +152,242 @@ class BottomTabBar @JvmOverloads constructor(
          findView<ImageView>(R.id.icon_benchmark)?.isSelected = tabBenchmark.isSelected
          findView<TextView>(R.id.text_benchmark)?.isSelected = tabBenchmark.isSelected
  
@@ -567,7 +563,6 @@ index 0c4410c..9a94029 100644
 +        if (width == 0 || height == 0) return false
 +        when (ev.actionMasked) {
 +            MotionEvent.ACTION_DOWN -> {
-+                captureBackdrop()
 +                dragging = true
 +                lastX = ev.x
 +                lastTime = System.nanoTime()
@@ -596,7 +591,10 @@ index 0c4410c..9a94029 100644
 +                jellyTargets[1] = 1f - n * 0.42f
 +
 +                pillX.target = clampX(ev.x)
-+                val nearest = nearestTabIndex(pillX.value)
++                // Judge by the finger, not by the lagging spring value: the pill is
++                // still travelling towards the touch, so reading pillX.value makes
++                // the first move snap the selection straight back to the old tab.
++                val nearest = nearestTabIndex(ev.x)
 +                if (nearest >= 0 && tabAt(nearest) != getSelectedTab()) {
 +                    select(tabAt(nearest))
 +                }
@@ -665,42 +663,6 @@ index 0c4410c..9a94029 100644
 +        return x.coerceIn(first.left + tabWidth * 0.12f, last.right - tabWidth * 0.12f)
 +    }
 +
-+    // ---- backdrop -----------------------------------------------------------
-+
-+    private fun captureBackdrop() {
-+        val decor = findActivity()?.window?.decorView ?: return
-+        val w = decor.width
-+        val h = decor.height
-+        if (w <= 0 || h <= 0) return
-+        recycleBackdrop()
-+        val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-+        val canvas = Canvas(bitmap)
-+        val previous = visibility
-+        visibility = View.INVISIBLE
-+        try {
-+            decor.draw(canvas)
-+        } catch (_: Throwable) {
-+            // keep the flat fallback if the page cannot be captured
-+        } finally {
-+            visibility = previous
-+        }
-+        backdrop = bitmap
-+    }
-+
-+    private fun recycleBackdrop() {
-+        backdrop?.recycle()
-+        backdrop = null
-+    }
-+
-+    private fun findActivity(): Activity? {
-+        var ctx: Context? = context
-+        while (ctx is ContextWrapper) {
-+            if (ctx is Activity) return ctx
-+            ctx = ctx.baseContext
-+        }
-+        return null
-+    }
-+
 +    // ---- drawing ------------------------------------------------------------
 +
 +    override fun dispatchDraw(canvas: Canvas) {
@@ -724,34 +686,27 @@ index 0c4410c..9a94029 100644
 +        path.reset()
 +        path.addRoundRect(pillRect, radius, radius, Path.Direction.CW)
 +
-+        val bd = backdrop
-+        if (bd != null) {
-+            getLocationInWindow(location)
-+            canvas.save()
-+            canvas.clipPath(path)
-+            canvas.save()
-+            val zoom = glassZoom + 0.06f * p
-+            canvas.translate(cx, cy)
-+            canvas.scale(zoom, zoom)
-+            canvas.translate(-cx, -cy)
-+            canvas.drawBitmap(bd, -location[0].toFloat(), -location[1].toFloat(), null)
-+            canvas.restore()
-+            canvas.restore()
-+        }
-+
-+        // Tint and rim keep the pill readable on both themes even without a capture.
++        // Frosted fill: bright top edge fading down, plus a faint accent wash. Drawing
++        // this from the theme keeps the pill cheap — sampling the page for a real
++        // refraction meant re-rasterising the whole window on every touch, which is
++        // what made taps feel like they needed a second try.
 +        paint.style = Paint.Style.FILL
-+        if (isNight) {
-+            paint.color = 0x1FFFFFFF
-+        } else {
-+            paint.color = 0xB3FFFFFF.toInt()
-+        }
++        paint.shader = LinearGradient(
++            0f, pillRect.top, 0f, pillRect.bottom,
++            if (isNight) intArrayOf(0x33FFFFFF, 0x12FFFFFF) else intArrayOf(0xFFFFFFFF.toInt(), 0xD9FFFFFF.toInt()),
++            null, Shader.TileMode.CLAMP
++        )
++        canvas.drawPath(path, paint)
++        paint.shader = null
++
++        paint.color = if (isNight) 0x14FFFFFF else 0x142F6FEB
 +        canvas.drawPath(path, paint)
 +
-+        if (!isNight) {
-+            paint.color = 0x142F6FEB
-+            canvas.drawPath(path, paint)
-+        }
++        paint.color = if (isNight) 0x1AFFFFFF else 0x99FFFFFF.toInt()
++        canvas.save()
++        canvas.clipPath(path)
++        canvas.drawRect(pillRect.left, pillRect.top, pillRect.right, pillRect.top + dpToPx(1.2f), paint)
++        canvas.restore()
 +
 +        rimPaint.color = if (isNight) 0x33FFFFFF.toInt() else 0x1F000000
 +        canvas.drawPath(path, rimPaint)
@@ -780,7 +735,6 @@ index 0c4410c..9a94029 100644
 +                animating = false
 +                frameStart = 0L
 +                if (!dragging && press.value <= 0.02f) {
-+                    recycleBackdrop()
 +                    invalidate()
 +                }
 +            }
