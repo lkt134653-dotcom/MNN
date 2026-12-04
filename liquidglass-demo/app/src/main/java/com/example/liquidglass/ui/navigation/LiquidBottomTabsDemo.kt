@@ -10,11 +10,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Email
-import androidx.compose.material.icons.rounded.Home
-import androidx.compose.material.icons.rounded.Person
-import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -29,6 +24,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.addPathNodes
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
@@ -59,10 +57,10 @@ fun LiquidBottomTabsDemo() {
     var selectedIndex by remember { mutableIntStateOf(0) }
     val tabs = remember {
         listOf(
-            LiquidTab("首页", Icons.Rounded.Home),
-            LiquidTab("发现", Icons.Rounded.Search),
-            LiquidTab("消息", Icons.Rounded.Email),
-            LiquidTab("我的", Icons.Rounded.Person)
+            LiquidTab("首页", DemoIcons.Home),
+            LiquidTab("发现", DemoIcons.Search),
+            LiquidTab("消息", DemoIcons.Email),
+            LiquidTab("我的", DemoIcons.Person)
         )
     }
 
@@ -125,4 +123,37 @@ private fun LiquidBottomTabsDemoPreview() {
             LiquidBottomTabsDemo()
         }
     }
+}
+
+/** Four hand-built glyphs so the demo needs no icons dependency. */
+private object DemoIcons {
+
+    private fun vector(pathData: String): ImageVector =
+        ImageVector.Builder(
+            name = "demo",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f
+        ).apply {
+            path(fill = SolidColor(Color.Black)) {
+                addPathNodes(pathData)
+            }
+        }.build()
+
+    val Home: ImageVector = vector("M3,10 L12,3 L21,10 L21,20 L14,20 L14,14 L10,14 L10,20 L3,20 Z")
+
+    val Search: ImageVector = vector(
+        "M11,4 A7,7 0 1,1 10.999,18 A7,7 0 1,1 11,4 Z " +
+            "M16.2,16.2 L20.5,20.5 L22,19 L17.7,14.7 Z"
+    )
+
+    val Email: ImageVector = vector(
+        "M2,6 L2,18 L22,18 L22,6 Z M4,7.6 L12,13.2 L20,7.6 Z"
+    )
+
+    val Person: ImageVector = vector(
+        "M12,4 A4,4 0 1,1 11.999,12 A4,4 0 1,1 12,4 Z " +
+            "M4,20 C4,16.2 7.6,13.6 12,13.6 C16.4,13.6 20,16.2 20,20 Z"
+    )
 }
