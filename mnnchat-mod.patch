@@ -31,6 +31,124 @@ index a58352a..a52e229 100644
              android:foregroundServiceType="dataSync" >
          </service>
  
+diff --git a/apps/Android/MnnLlmChat/app/src/main/assets/plugins/code_explain.json b/apps/Android/MnnLlmChat/app/src/main/assets/plugins/code_explain.json
+new file mode 100644
+index 0000000..2ce349b
+--- /dev/null
++++ b/apps/Android/MnnLlmChat/app/src/main/assets/plugins/code_explain.json
+@@ -0,0 +1,7 @@
++{
++  "id": "code_explain",
++  "name": "解释代码",
++  "order": 40,
++  "description": "逐段解释剪贴板里的代码在做什么",
++  "prompt": "请解释下面这段代码：先一句话说明用途，再按逻辑顺序解释关键部分，指出潜在的坑。\n\n{{input}}"
++}
+diff --git a/apps/Android/MnnLlmChat/app/src/main/assets/plugins/polish.json b/apps/Android/MnnLlmChat/app/src/main/assets/plugins/polish.json
+new file mode 100644
+index 0000000..5ee8459
+--- /dev/null
++++ b/apps/Android/MnnLlmChat/app/src/main/assets/plugins/polish.json
+@@ -0,0 +1,7 @@
++{
++  "id": "polish",
++  "name": "润色",
++  "order": 30,
++  "description": "把剪贴板里的文字改得更通顺、更专业",
++  "prompt": "请润色下面这段文字：保持原意，让表达更通顺、更专业，输出润色后的版本，不要解释。\n\n{{input}}"
++}
+diff --git a/apps/Android/MnnLlmChat/app/src/main/assets/plugins/summarize.json b/apps/Android/MnnLlmChat/app/src/main/assets/plugins/summarize.json
+new file mode 100644
+index 0000000..07dabda
+--- /dev/null
++++ b/apps/Android/MnnLlmChat/app/src/main/assets/plugins/summarize.json
+@@ -0,0 +1,7 @@
++{
++  "id": "summarize",
++  "name": "总结",
++  "order": 20,
++  "description": "用要点总结剪贴板里的长文",
++  "prompt": "请用中文总结下面这段内容，输出 3-5 条要点，每条不超过 25 字。\n\n{{input}}"
++}
+diff --git a/apps/Android/MnnLlmChat/app/src/main/assets/plugins/table.json b/apps/Android/MnnLlmChat/app/src/main/assets/plugins/table.json
+new file mode 100644
+index 0000000..0f8f7e4
+--- /dev/null
++++ b/apps/Android/MnnLlmChat/app/src/main/assets/plugins/table.json
+@@ -0,0 +1,7 @@
++{
++  "id": "table",
++  "name": "转表格",
++  "order": 50,
++  "description": "把剪贴板里的零散信息整理成 Markdown 表格",
++  "prompt": "请把下面这些信息整理成 Markdown 表格，列名自己推断得合理一些，只输出表格。\n\n{{input}}"
++}
+diff --git a/apps/Android/MnnLlmChat/app/src/main/assets/plugins/translate.json b/apps/Android/MnnLlmChat/app/src/main/assets/plugins/translate.json
+new file mode 100644
+index 0000000..ee1f780
+--- /dev/null
++++ b/apps/Android/MnnLlmChat/app/src/main/assets/plugins/translate.json
+@@ -0,0 +1,7 @@
++{
++  "id": "translate",
++  "name": "翻译",
++  "order": 10,
++  "description": "把剪贴板里的文字翻译成中文（已经是中文就翻成英文）",
++  "prompt": "请把下面这段文字翻译一下：如果原文是中文就翻译成英文，否则翻译成中文。只输出译文，不要解释。\n\n{{input}}"
++}
+diff --git a/apps/Android/MnnLlmChat/app/src/main/java/com/alibaba/mnnllm/android/chat/ChatActivity.kt b/apps/Android/MnnLlmChat/app/src/main/java/com/alibaba/mnnllm/android/chat/ChatActivity.kt
+index 09582ce..20d3198 100644
+--- a/apps/Android/MnnLlmChat/app/src/main/java/com/alibaba/mnnllm/android/chat/ChatActivity.kt
++++ b/apps/Android/MnnLlmChat/app/src/main/java/com/alibaba/mnnllm/android/chat/ChatActivity.kt
+@@ -2,6 +2,7 @@
+ // Copyright (c) 2024 Alibaba Group Holding Limited All rights reserved.
+ package com.alibaba.mnnllm.android.chat
+ 
++import android.content.ClipboardManager
+ import android.content.Intent
+ import android.net.Uri
+ import android.os.Bundle
+@@ -21,6 +22,8 @@ import kotlinx.coroutines.flow.first
+ import com.alibaba.mls.api.ApplicationProvider
+ import com.alibaba.mnnllm.android.llm.ChatSession
+ import com.alibaba.mnnllm.android.R
++import com.alibaba.mnnllm.android.plugins.PluginCapsules
++import com.alibaba.mnnllm.android.plugins.PluginStore
+ import com.alibaba.mnnllm.android.BuildConfig
+ import com.alibaba.mnnllm.android.audio.AudioChunksPlayer
+ import com.alibaba.mnnllm.android.benchmark.BenchmarkModule
+@@ -168,6 +171,31 @@ class ChatActivity : AppCompatActivity() {
+         setupChatListComponent()
+         setupInputModule()
+         binding.modelSwitcher.text = modelName
++        setupPluginCapsules()
++    }
++
++
++    /**
++     * Plugin chips pre-fill the composer with a prepared prompt plus the clipboard
++     * payload, so a downloaded model gains shortcut abilities without any new
++     * inference code.
++     */
++    private fun setupPluginCapsules() {
++        val plugins = PluginStore.load(this)
++        PluginCapsules.bind(this, binding.pluginCapsules, binding.pluginCapsuleRow, plugins) { spec ->
++            val payload = if (spec.input == "none") "" else clipboardText()
++            val filled = spec.prompt.replace("{{input}}", payload).trim()
++            binding.etMessage.setText(filled)
++            binding.etMessage.setSelection(binding.etMessage.text.length)
++            binding.etMessage.requestFocus()
++        }
++    }
++
++    private fun clipboardText(): String {
++        val manager = getSystemService(ClipboardManager::class.java) ?: return ""
++        val clip = manager.primaryClip ?: return ""
++        if (clip.itemCount == 0) return ""
++        return clip.getItemAt(0).coerceToText(this)?.toString()?.trim().orEmpty()
+     }
+ 
+     private fun onSessionCreated() {
 diff --git a/apps/Android/MnnLlmChat/app/src/main/java/com/alibaba/mnnllm/android/main/MainActivity.kt b/apps/Android/MnnLlmChat/app/src/main/java/com/alibaba/mnnllm/android/main/MainActivity.kt
 index 301684b..6aa0b62 100644
 --- a/apps/Android/MnnLlmChat/app/src/main/java/com/alibaba/mnnllm/android/main/MainActivity.kt
@@ -381,6 +499,170 @@ index 34e0d3a..b36894d 100644
          itemView.setOnClickListener(this)
          if (enableLongClick) {
              itemView.setOnLongClickListener(this)
+diff --git a/apps/Android/MnnLlmChat/app/src/main/java/com/alibaba/mnnllm/android/plugins/PluginCapsules.kt b/apps/Android/MnnLlmChat/app/src/main/java/com/alibaba/mnnllm/android/plugins/PluginCapsules.kt
+new file mode 100644
+index 0000000..31fd9c5
+--- /dev/null
++++ b/apps/Android/MnnLlmChat/app/src/main/java/com/alibaba/mnnllm/android/plugins/PluginCapsules.kt
+@@ -0,0 +1,64 @@
++package com.alibaba.mnnllm.android.plugins
++
++import android.content.Context
++import android.content.res.Configuration
++import android.graphics.drawable.GradientDrawable
++import android.view.Gravity
++import android.view.View
++import android.view.ViewGroup
++import android.widget.HorizontalScrollView
++import android.widget.LinearLayout
++import android.widget.TextView
++import com.alibaba.mnnllm.android.widgets.attachPressScale
++
++/**
++ * Renders the plugin chips that sit above the chat composer.
++ */
++object PluginCapsules {
++
++    fun bind(
++        context: Context,
++        scroll: HorizontalScrollView,
++        row: LinearLayout,
++        plugins: List<PluginSpec>,
++        onChip: (PluginSpec) -> Unit
++    ) {
++        row.removeAllViews()
++        if (plugins.isEmpty()) {
++            scroll.visibility = View.GONE
++            return
++        }
++        scroll.visibility = View.VISIBLE
++
++        val density = context.resources.displayMetrics.density
++        val night = (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
++            Configuration.UI_MODE_NIGHT_YES
++        val fill = if (night) 0x1FFFFFFF else 0x0F000000
++        val stroke = if (night) 0x26FFFFFF else 0x14000000
++
++        plugins.forEach { spec ->
++            val chip = TextView(context).apply {
++                text = spec.name
++                textSize = 13f
++                gravity = Gravity.CENTER
++                setTextColor(if (night) 0xE6FFFFFF.toInt() else 0xFF1B1F24.toInt())
++                setPadding((14 * density).toInt(), (7 * density).toInt(), (14 * density).toInt(), (7 * density).toInt())
++                background = GradientDrawable().apply {
++                    cornerRadius = 18 * density
++                    setColor(fill)
++                    setStroke((1 * density).toInt().coerceAtLeast(1), stroke)
++                }
++                isClickable = true
++                isFocusable = true
++                contentDescription = spec.description.ifBlank { spec.name }
++                attachPressScale(0.94f)
++                setOnClickListener { onChip(spec) }
++            }
++            val lp = LinearLayout.LayoutParams(
++                ViewGroup.LayoutParams.WRAP_CONTENT,
++                ViewGroup.LayoutParams.WRAP_CONTENT
++            ).apply { marginEnd = (8 * density).toInt() }
++            row.addView(chip, lp)
++        }
++    }
++}
+diff --git a/apps/Android/MnnLlmChat/app/src/main/java/com/alibaba/mnnllm/android/plugins/PluginSpec.kt b/apps/Android/MnnLlmChat/app/src/main/java/com/alibaba/mnnllm/android/plugins/PluginSpec.kt
+new file mode 100644
+index 0000000..a8680e7
+--- /dev/null
++++ b/apps/Android/MnnLlmChat/app/src/main/java/com/alibaba/mnnllm/android/plugins/PluginSpec.kt
+@@ -0,0 +1,15 @@
++package com.alibaba.mnnllm.android.plugins
++
++/**
++ * A declarative plugin: a prompt template that pre-fills the composer.
++ * Kept data-only on purpose — arbitrary code in a local chat app has no sandbox.
++ */
++data class PluginSpec(
++    val id: String,
++    val name: String,
++    val description: String,
++    val prompt: String,
++    /** Where the payload comes from: clipboard | selected | none */
++    val input: String = "clipboard",
++    val order: Int = 100
++)
+diff --git a/apps/Android/MnnLlmChat/app/src/main/java/com/alibaba/mnnllm/android/plugins/PluginStore.kt b/apps/Android/MnnLlmChat/app/src/main/java/com/alibaba/mnnllm/android/plugins/PluginStore.kt
+new file mode 100644
+index 0000000..29ae639
+--- /dev/null
++++ b/apps/Android/MnnLlmChat/app/src/main/java/com/alibaba/mnnllm/android/plugins/PluginStore.kt
+@@ -0,0 +1,67 @@
++package com.alibaba.mnnllm.android.plugins
++
++import android.content.Context
++import android.util.Log
++import org.json.JSONObject
++import java.io.File
++
++/**
++ * Loads plugin definitions from the bundled assets and from two drop-in folders,
++ * later definitions overriding earlier ones by id:
++ *
++ *  - assets/plugins/*.json          (shipped defaults)
++ *  - filesDir/plugins/*.json        (installed by the app or adb)
++ *  - externalFilesDir/plugins/*.json (easy to drop files onto from a file manager)
++ */
++object PluginStore {
++
++    private const val TAG = "PluginStore"
++    private const val ASSET_DIR = "plugins"
++
++    fun load(context: Context): List<PluginSpec> {
++        val found = LinkedHashMap<String, PluginSpec>()
++
++        runCatching {
++            context.assets.list(ASSET_DIR)?.sorted()?.forEach { name ->
++                if (!name.endsWith(".json")) return@forEach
++                runCatching {
++                    context.assets.open("$ASSET_DIR/$name").bufferedReader().use { reader ->
++                        parse(reader.readText())?.let { found[it.id] = it }
++                    }
++                }.onFailure { Log.w(TAG, "bad asset plugin $name", it) }
++            }
++        }
++
++        val dirs = listOfNotNull(
++            File(context.filesDir, "plugins"),
++            context.getExternalFilesDir(null)?.let { File(it, "plugins") }
++        )
++        dirs.forEach { dir ->
++            dir.listFiles { file -> file.isFile && file.name.endsWith(".json") }
++                ?.sortedBy { it.name }
++                ?.forEach { file ->
++                    runCatching {
++                        parse(file.readText())?.let { found[it.id] = it }
++                    }.onFailure { Log.w(TAG, "bad plugin ${file.name}", it) }
++                }
++        }
++
++        return found.values.sortedWith(compareBy({ it.order }, { it.name }))
++    }
++
++    private fun parse(raw: String): PluginSpec? = runCatching {
++        val json = JSONObject(raw)
++        val id = json.optString("id").trim()
++        if (id.isEmpty()) return@runCatching null
++        val prompt = json.optString("prompt")
++        if (prompt.isEmpty()) return@runCatching null
++        PluginSpec(
++            id = id,
++            name = json.optString("name", id),
++            description = json.optString("description", ""),
++            prompt = prompt,
++            input = json.optString("input", "clipboard"),
++            order = json.optInt("order", 100)
++        )
++    }.getOrNull()
++}
 diff --git a/apps/Android/MnnLlmChat/app/src/main/java/com/alibaba/mnnllm/android/widgets/BottomTabBar.kt b/apps/Android/MnnLlmChat/app/src/main/java/com/alibaba/mnnllm/android/widgets/BottomTabBar.kt
 index 0c4410c..f7369b5 100644
 --- a/apps/Android/MnnLlmChat/app/src/main/java/com/alibaba/mnnllm/android/widgets/BottomTabBar.kt
@@ -1472,6 +1754,34 @@ index 405129b..4ee20c7 100644
 +    <corners android:radius="18dp"/>
 +    <solid android:color="@color/md_theme_surfaceVariant"/>
 +</shape>
+diff --git a/apps/Android/MnnLlmChat/app/src/main/res/layout/activity_chat.xml b/apps/Android/MnnLlmChat/app/src/main/res/layout/activity_chat.xml
+index 2bb7e96..b7d67a7 100644
+--- a/apps/Android/MnnLlmChat/app/src/main/res/layout/activity_chat.xml
++++ b/apps/Android/MnnLlmChat/app/src/main/res/layout/activity_chat.xml
+@@ -147,6 +147,23 @@
+                         tools:ignore="ContentDescription"
+                         tools:visibility="gone" />
+                 </RelativeLayout>
++                <HorizontalScrollView
++                    android:id="@+id/plugin_capsules"
++                    android:layout_width="match_parent"
++                    android:layout_height="wrap_content"
++                    android:clipToPadding="false"
++                    android:paddingStart="12dp"
++                    android:paddingTop="4dp"
++                    android:paddingEnd="12dp"
++                    android:scrollbars="none"
++                    android:visibility="gone">
++
++                    <LinearLayout
++                        android:id="@+id/plugin_capsule_row"
++                        android:layout_width="wrap_content"
++                        android:layout_height="wrap_content"
++                        android:orientation="horizontal" />
++                </HorizontalScrollView>
+                 <EditText
+                     android:id="@+id/et_message"
+                     android:layout_width="match_parent"
 diff --git a/apps/Android/MnnLlmChat/app/src/main/res/layout/activity_main.xml b/apps/Android/MnnLlmChat/app/src/main/res/layout/activity_main.xml
 index 5bbb347..8f8eb5e 100644
 --- a/apps/Android/MnnLlmChat/app/src/main/res/layout/activity_main.xml
